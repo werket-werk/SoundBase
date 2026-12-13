@@ -45,7 +45,9 @@ struct WatchRootView: View {
                 Section("Library") {
                     NavigationLink { DownloadedWatchView() } label: { Label("Downloaded", systemImage: "arrow.down.circle.fill") }
                     if store.client != nil {
+                        NavigationLink { SearchWatchView() } label: { Label("Search", systemImage: "magnifyingglass") }
                         NavigationLink { PlaylistsWatchView() } label: { Label("Playlists", systemImage: "music.note.list") }
+                        NavigationLink { ArtistsWatchView() } label: { Label("Artists", systemImage: "music.mic") }
                         NavigationLink { AlbumsWatchView() } label: { Label("Albums", systemImage: "square.stack.fill") }
                         NavigationLink {
                             RemoteSongList(title: "Favourites") { client in (try? await client.starred().song) ?? [] }
@@ -274,23 +276,30 @@ private struct WatchDeviceButton: View {
 
 struct DownloadedWatchView: View {
     @Environment(WatchStore.self) private var store
+    @State private var query = ""
 
     var body: some View {
         let downloads = store.downloads
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let playlists = downloads.playlists.filter { q.isEmpty || $0.name.localizedCaseInsensitiveContains(q) }
+        let albums = downloads.albums.filter {
+            q.isEmpty || $0.name.localizedCaseInsensitiveContains(q)
+                || ($0.tracks.first?.artist ?? "").localizedCaseInsensitiveContains(q)
+        }
         List {
             if let issue = downloads.downloadIssue {
                 Text(issue).font(.footnote).foregroundStyle(.secondary)
             }
-            if !downloads.playlists.isEmpty {
+            if !playlists.isEmpty {
                 Section("Playlists") {
-                    ForEach(downloads.playlists) { playlist in
+                    ForEach(playlists) { playlist in
                         NavigationLink(playlist.name) {
                             DownloadedSongsView(title: playlist.name, playlist: playlist)
                         }
                     }
                 }
             }
-            ForEach(downloads.albums) { album in
+            ForEach(albums) { album in
                 NavigationLink {
                     DownloadedSongsView(albumKey: album.id, title: album.name)
                 } label: {
@@ -307,10 +316,14 @@ struct DownloadedWatchView: View {
                     }
                 }
             }
-            if !downloads.songs.isEmpty || !downloads.missingStandaloneTracks.isEmpty {
+            if !q.isEmpty && playlists.isEmpty && albums.isEmpty {
+                Text("No downloads match “\(q)”").font(.footnote).foregroundStyle(.secondary)
+            } else if q.isEmpty && (!downloads.songs.isEmpty || !downloads.missingStandaloneTracks.isEmpty) {
                 NavigationLink("All Songs") { DownloadedSongsView(title: "All Songs") }
             }
-            if downloads.albums.isEmpty && downloads.playlists.isEmpty && downloads.missingStandaloneTracks.isEmpty {
+            if !q.isEmpty {
+                EmptyView()
+            } else if downloads.albums.isEmpty && downloads.playlists.isEmpty && downloads.missingStandaloneTracks.isEmpty {
                 Text("Download playlists or albums to listen without your iPhone.")
                     .font(.footnote).foregroundStyle(.secondary)
             } else {
@@ -318,6 +331,7 @@ struct DownloadedWatchView: View {
                     .font(.caption2).foregroundStyle(.secondary)
             }
         }
+        .searchable(text: $query, prompt: "Downloads")
         .navigationTitle("Downloaded")
     }
 }
@@ -445,15 +459,7 @@ struct AlbumsWatchView: View {
         List(albums) { album in
             NavigationLink {
                 RemoteSongList(title: album.name, albumID: album.id) { client in (try? await client.album(album.id)?.song) ?? [] }
-            } label: {
-                HStack {
-                    WatchArtwork(id: album.coverArt).frame(width: 36, height: 36)
-                    VStack(alignment: .leading) {
-                        Text(album.name).lineLimit(1)
-                        Text(album.artist ?? "").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
-            }
+            } label: { AlbumWatchRow(album: album) }
         }
         .overlay { if albums.isEmpty { ProgressView() } }
         .navigationTitle("Albums")
@@ -464,6 +470,187 @@ struct AlbumsWatchView: View {
             albums = ((await recent ?? []) + (await newest ?? [])).reduce(into: [Album]()) { acc, a in
                 if !acc.contains(where: { $0.id == a.id }) { acc.append(a) }
             }
+        }
+    }
+}
+
+// MARK: - Artists and search
+
+/// All artists from the server, grouped by initial, with an on-watch filter.
+struct ArtistsWatchView: View {
+    @Environment(WatchStore.self) private var store
+    @State private var index: [ArtistIndexEntry]?
+    @State private var query = ""
+
+    private var sections: [(name: String, artists: [Artist])] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (index ?? []).compactMap { entry in
+            let artists = (entry.artist ?? []).filter { q.isEmpty || $0.name.localizedCaseInsensitiveContains(q) }
+            return artists.isEmpty ? nil : (entry.name, artists)
+        }
+    }
+
+    var body: some View {
+        List {
+            ForEach(sections, id: \.name) { section in
+                Section(section.name) {
+                    ForEach(section.artists) { artist in
+                        NavigationLink { ArtistWatchView(artist: artist) } label: { ArtistWatchRow(artist: artist) }
+                    }
+                }
+            }
+        }
+        .overlay {
+            if index == nil { ProgressView() }
+            else if sections.isEmpty {
+                Text(query.isEmpty ? "No artists" : "No results").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .searchable(text: $query, prompt: "Artists")
+        .navigationTitle("Artists")
+        .task {
+            guard index == nil, let client = store.client else { return }
+            index = (try? await client.artists()) ?? []
+        }
+    }
+}
+
+private struct ArtistWatchRow: View {
+    let artist: Artist
+
+    var body: some View {
+        HStack {
+            WatchArtwork(id: artist.artworkID).frame(width: 36, height: 36).clipShape(Circle())
+            VStack(alignment: .leading) {
+                Text(artist.name).lineLimit(1)
+                if let count = artist.albumCount {
+                    Text(count == 1 ? "1 album" : "\(count) albums").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
+/// One artist: top songs plus their albums.
+struct ArtistWatchView: View {
+    let artist: Artist
+    @Environment(WatchStore.self) private var store
+    @State private var albums: [Album]?
+
+    var body: some View {
+        List {
+            NavigationLink {
+                RemoteSongList(title: artist.name) { client in (try? await client.topSongs(artist: artist.name, count: 30)) ?? [] }
+            } label: { Label("Top Songs", systemImage: "star.fill") }
+            if let albums {
+                if albums.isEmpty { Text("No albums").foregroundStyle(.secondary) }
+                ForEach(albums) { album in
+                    NavigationLink { AlbumSongsWatchView(album: album) } label: { AlbumWatchRow(album: album, showArtist: false) }
+                }
+            } else {
+                ProgressView()
+            }
+        }
+        .navigationTitle(artist.name)
+        .task {
+            guard albums == nil, let client = store.client else { return }
+            albums = ((try? await client.artist(artist.id))?.album ?? [])
+                .sorted { ($0.year ?? 0) > ($1.year ?? 0) }
+        }
+    }
+}
+
+private struct AlbumSongsWatchView: View {
+    let album: Album
+    var body: some View {
+        RemoteSongList(title: album.name, albumID: album.id) { client in (try? await client.album(album.id)?.song) ?? [] }
+    }
+}
+
+private struct AlbumWatchRow: View {
+    let album: Album
+    var showArtist = true
+
+    var body: some View {
+        HStack {
+            WatchArtwork(id: album.coverArt).frame(width: 36, height: 36)
+            VStack(alignment: .leading) {
+                Text(album.name).lineLimit(1)
+                let detail = showArtist ? album.artist : album.year.map(String.init)
+                if let detail, !detail.isEmpty {
+                    Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+        }
+    }
+}
+
+/// Server-side search across artists, albums and songs.
+struct SearchWatchView: View {
+    @Environment(WatchStore.self) private var store
+    @Environment(WatchSession.self) private var session
+    @State private var query = ""
+    @State private var results: SearchResult?
+    @State private var failed = false
+
+    private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        List {
+            if let results {
+                let artists = results.artist ?? [], albums = results.album ?? [], songs = results.song ?? []
+                if artists.isEmpty && albums.isEmpty && songs.isEmpty {
+                    Text("No results for “\(trimmed)”").font(.footnote).foregroundStyle(.secondary)
+                }
+                if !artists.isEmpty {
+                    Section("Artists") {
+                        ForEach(artists) { artist in
+                            NavigationLink { ArtistWatchView(artist: artist) } label: { ArtistWatchRow(artist: artist) }
+                        }
+                    }
+                }
+                if !albums.isEmpty {
+                    Section("Albums") {
+                        ForEach(albums) { album in
+                            NavigationLink { AlbumSongsWatchView(album: album) } label: { AlbumWatchRow(album: album) }
+                        }
+                    }
+                }
+                if !songs.isEmpty {
+                    Section("Songs") {
+                        ForEach(Array(songs.enumerated()), id: \.offset) { i, song in
+                            WatchSongRow(song: song) { Task { await session.play(songs, startAt: i) } }
+                        }
+                    }
+                }
+            } else if failed {
+                Text("Couldn’t search. Check your connection.").font(.footnote).foregroundStyle(.secondary)
+            } else if trimmed.isEmpty {
+                Label("Search artists, albums and songs", systemImage: "magnifyingglass")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else {
+                ProgressView()
+            }
+        }
+        .searchable(text: $query, prompt: "Search")
+        .navigationTitle("Search")
+        .task(id: trimmed) {
+            results = nil
+            failed = false
+            guard !trimmed.isEmpty, let client = store.client else { return }
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            do { results = try await client.search(trimmed, artists: 6, albums: 8, songs: 15) }
+            catch is CancellationError {}
+            catch { if !Task.isCancelled { failed = true } }
+        }
+        .alert("Playback", isPresented: Binding(
+            get: { session.commandError != nil },
+            set: { if !$0 { session.dismissError() } }
+        )) {
+            Button("OK") { session.dismissError() }
+        } message: {
+            Text(session.commandError ?? "")
         }
     }
 }
