@@ -211,7 +211,8 @@ final class PhoneSession: NSObject, WCSessionDelegate {
             push()
             return result
         }
-        model.handlePlaybackControl(command, index: message[WatchKey.index] as? Int)
+        model.handlePlaybackControl(command, index: message[WatchKey.index] as? Int,
+                                    position: message[WatchKey.position] as? Double)
         push()
         return currentState(for: target)
     }

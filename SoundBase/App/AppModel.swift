@@ -354,12 +354,15 @@ extension AppModel {
         state[WatchKey.artist] = song.artist
         state[WatchKey.album] = song.album
         state[WatchKey.loved] = isLoved(song.id)
+        state[WatchKey.artistID] = song.artistId ?? ""
+        state[WatchKey.shuffle] = player.shuffle
+        state[WatchKey.repeatMode] = switch player.repeatMode { case .off: "off"; case .all: "all"; case .one: "one" }
         state[WatchKey.upNext] = player.queue.dropFirst(player.index + 1).prefix(12)
             .map { "\($0.title) — \($0.artist ?? "")" }
         return state
     }
 
-    func handlePlaybackControl(_ command: WatchCommand, index: Int?) {
+    func handlePlaybackControl(_ command: WatchCommand, index: Int?, position: Double? = nil) {
         switch command {
         case .togglePlay: player.togglePlayPause()
         case .pause: player.pause()
@@ -369,6 +372,10 @@ extension AppModel {
         case .shuffleFavourites: Task { await playRemoteMix(.favourites) }
         case .shuffleAll: Task { await playRemoteMix(.discovery) }
         case .jump: if let index { player.jump(to: player.index + 1 + index) }
+        case .toggleShuffle: player.toggleShuffle()
+        case .cycleRepeat: player.cycleRepeat()
+        case .seek:
+            if let position, position.isFinite, position >= 0 { player.seek(to: min(position, max(player.duration, 0))) }
         default: break
         }
     }

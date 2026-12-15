@@ -67,7 +67,8 @@ final class PhoneSession {
             push()
             return reply
         }
-        model.handlePlaybackControl(command, index: message[WatchKey.index] as? Int)
+        model.handlePlaybackControl(command, index: message[WatchKey.index] as? Int,
+                                    position: message[WatchKey.position] as? Double)
         push()
         return state()
     }

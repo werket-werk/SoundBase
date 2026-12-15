@@ -383,37 +383,79 @@ struct MacSearchCategoryView: View {
 struct MacArtistsView: View {
     @Environment(AppModel.self) private var model
     @AppStorage("library.artists.layout") private var layout = LibraryLayout.grid
-    @State private var artists: [Artist] = []
+    @State private var index: [ArtistIndexEntry] = []
+    @State private var failed = false
+    @State private var loaded = false
 
     var body: some View {
-        Group {
-            if layout == .grid {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 140, maximum: 180), spacing: 20, alignment: .top)], spacing: 24) {
-                        ForEach(artists) { MacArtistTile(artist: $0) }
+        ScrollViewReader { proxy in
+            Group {
+                if layout == .grid {
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 140, maximum: 180), spacing: 20, alignment: .top)], spacing: 24) {
+                            ForEach(index, id: \.name) { section in
+                                ForEach(Array((section.artist ?? []).enumerated()), id: \.element.id) { offset, artist in
+                                    MacArtistTile(artist: artist).id(offset == 0 ? section.name : artist.id)
+                                }
+                            }
+                        }
+                        .padding(24)
+                        .padding(.trailing, 16)
                     }
-                    .padding(24)
-                }
-            } else {
-                List(artists) { artist in
-                    NavigationLink(value: Route.artist(artist.id)) {
-                        HStack(spacing: 12) {
-                            MacArtwork(id: artist.artworkID, size: 120, circle: true)
-                                .frame(width: 44, height: 44)
-                            Text(artist.name)
+                } else {
+                    List {
+                        ForEach(index, id: \.name) { section in
+                            Section(section.name) {
+                                ForEach(section.artist ?? []) { artist in
+                                    NavigationLink(value: Route.artist(artist.id)) {
+                                        HStack(spacing: 12) {
+                                            MacArtwork(id: artist.artworkID, size: 120, circle: true)
+                                                .frame(width: 44, height: 44)
+                                            Text(artist.name)
+                                        }
+                                    }
+                                }
+                            }
+                            .id(section.name)
                         }
                     }
+                    .contentMargins(.trailing, 16, for: .scrollContent)
+                }
+            }
+            .overlay(alignment: .trailing) {
+                if index.count > 6 {
+                    LetterIndexBar(letters: index.map(\.name)) { letter in
+                        proxy.scrollTo(letter, anchor: .top)
+                    }
                 }
             }
         }
-        .overlay { if artists.isEmpty { ProgressView() } }
-        .navigationTitle("Artists")
-        .toolbar { LibraryLayoutMenu(layout: $layout) }
-        .task(id: model.libraryRevision) {
-            if let index = try? await model.client?.artists(), !Task.isCancelled {
-                artists = index.flatMap { $0.artist ?? [] }
+        .overlay {
+            if failed && index.isEmpty {
+                ContentUnavailableView {
+                    Label("Couldn\u{2019}t Load Artists", systemImage: "exclamationmark.circle")
+                } description: {
+                    Text("Check your connection and server.")
+                } actions: {
+                    Button("Retry") { Task { await load() } }
+                }
+            } else if !loaded && index.isEmpty {
+                ProgressView()
+            } else if loaded && index.isEmpty {
+                ContentUnavailableView("No Artists", systemImage: "music.mic")
             }
         }
+        .navigationTitle("Artists")
+        .toolbar { LibraryLayoutMenu(layout: $layout) }
+        .task(id: model.libraryRevision) { await load() }
+    }
+
+    private func load() async {
+        failed = false
+        do {
+            let updated = try await model.client?.artists() ?? []
+            if !Task.isCancelled { index = updated; loaded = true }
+        } catch { if !Task.isCancelled { failed = true } }
     }
 }
 
@@ -426,13 +468,22 @@ struct MacAlbumGridView: View {
     @State private var sort: String?
     @State private var done = false
     @State private var loadingRequest: UUID?
+    @State private var failed = false
 
     private var current: String { sort ?? type }
     private var showsViewOptions: Bool { type.hasPrefix("alphabetical") }
 
     var body: some View {
         Group {
-            if showsViewOptions && layout == .list {
+            if failed && albums.isEmpty {
+                ContentUnavailableView {
+                    Label("Couldn\u{2019}t Load Albums", systemImage: "exclamationmark.circle")
+                } description: {
+                    Text("Check your connection and server.")
+                } actions: {
+                    Button("Retry") { Task { await loadMore() } }
+                }
+            } else if showsViewOptions && layout == .list {
                 List(albums) { album in
                     MacAlbumTile(album: album, listRow: true)
                         .onAppear {
@@ -473,8 +524,12 @@ struct MacAlbumGridView: View {
         let request = UUID()
         loadingRequest = request
         defer { if loadingRequest == request { loadingRequest = nil } }
-        guard let page = try? await client.albumList(current, size: 80, offset: albums.count),
-              !Task.isCancelled, loadingRequest == request else { return }
+        failed = false
+        guard let page = try? await client.albumList(current, size: 80, offset: albums.count) else {
+            if !Task.isCancelled, loadingRequest == request { failed = true }
+            return
+        }
+        guard !Task.isCancelled, loadingRequest == request else { return }
         if page.count < 80 || type == "random" { done = true }
         let seen = Set(albums.map(\.id))
         albums += page.filter { !seen.contains($0.id) }
@@ -506,11 +561,28 @@ struct MacSongsView: View {
 struct MacGenresView: View {
     @Environment(AppModel.self) private var model
     @State private var genres: [Genre] = []
+    @State private var failed = false
 
     var body: some View {
         ScrollView { MacGenreGrid(genres: genres).padding(.vertical, 24) }
             .navigationTitle("Genres")
-            .task { if genres.isEmpty { genres = (try? await model.client?.genres()) ?? [] } }
+            .overlay {
+                if failed && genres.isEmpty {
+                    ContentUnavailableView {
+                        Label("Couldn\u{2019}t Load Genres", systemImage: "exclamationmark.circle")
+                    } actions: {
+                        Button("Retry") { Task { await load() } }
+                    }
+                }
+            }
+            .task { if genres.isEmpty { await load() } }
+    }
+}
+
+extension MacGenresView {
+    fileprivate func load() async {
+        failed = false
+        do { genres = try await model.client?.genres() ?? [] } catch { if !Task.isCancelled { failed = true } }
     }
 }
 
@@ -538,6 +610,7 @@ struct MacGenreView: View {
 struct MacLovedView: View {
     @Environment(AppModel.self) private var model
     @State private var starred: Starred?
+    @State private var failed = false
 
     var body: some View {
         let songs = starred?.song ?? []
@@ -559,7 +632,24 @@ struct MacLovedView: View {
             MacSongTable(songs: songs)
         }
         .navigationTitle("Favourites")
-        .task { starred = try? await model.client?.starred() }
+        .overlay {
+            if failed && starred == nil {
+                ContentUnavailableView {
+                    Label("Couldn\u{2019}t Load Favourites", systemImage: "exclamationmark.circle")
+                } actions: {
+                    Button("Retry") { Task { await load() } }
+                }
+                .background(.background)
+            }
+        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        do {
+            starred = try await model.client?.starred()
+            failed = false
+        } catch { if !Task.isCancelled { failed = true } }
     }
 }
 

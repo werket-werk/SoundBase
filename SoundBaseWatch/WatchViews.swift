@@ -29,6 +29,7 @@ struct SoundBaseWatchApp: App {
 struct WatchRootView: View {
     @Environment(WatchStore.self) private var store
     @Environment(WatchSession.self) private var session
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         @Bindable var store = store
@@ -42,6 +43,18 @@ struct WatchRootView: View {
                         }
                     } icon: { Image(systemName: session.device.icon) }
                 }
+                if store.client != nil, !store.recents.items.isEmpty {
+                    Section("Recently Played") {
+                        ForEach(store.recents.items.prefix(4)) { item in
+                            NavigationLink { RecentItemView(item: item) } label: {
+                                HStack {
+                                    WatchArtwork(id: item.coverArt).frame(width: 32, height: 32)
+                                    Text(item.name).lineLimit(2)
+                                }
+                            }
+                        }
+                    }
+                }
                 Section("Library") {
                     NavigationLink { DownloadedWatchView() } label: { Label("Downloaded", systemImage: "arrow.down.circle.fill") }
                     if store.client != nil {
@@ -50,10 +63,10 @@ struct WatchRootView: View {
                         NavigationLink { ArtistsWatchView() } label: { Label("Artists", systemImage: "music.mic") }
                         NavigationLink { AlbumsWatchView() } label: { Label("Albums", systemImage: "square.stack.fill") }
                         NavigationLink {
-                            RemoteSongList(title: "Favourites") { client in (try? await client.starred().song) ?? [] }
+                            RemoteSongList(title: "Favourites") { client in try await client.starred().song ?? [] }
                         } label: { Label("Favourites", systemImage: "star.fill") }
                         NavigationLink {
-                            RemoteSongList(title: "Discovery Mix") { client in (try? await client.randomSongs(size: 40)) ?? [] }
+                            RemoteSongList(title: "Discovery Mix") { client in try await client.randomSongs(size: 40) }
                         } label: { Label("Discovery Mix", systemImage: "sparkles") }
                     }
                 }
@@ -64,6 +77,9 @@ struct WatchRootView: View {
                 }
             }
             .navigationTitle("SoundBase")
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { store.player.persist() }
+            }
             .navigationDestination(for: WatchRoute.self) { route in
                 switch route {
                 case .nowPlaying: WatchNowPlayingView()
@@ -71,7 +87,9 @@ struct WatchRootView: View {
                 case .playlists: PlaylistsWatchView()
                 case .albums: AlbumsWatchView()
                 case .album(let id, let name):
-                    RemoteSongList(title: name, albumID: id) { client in (try? await client.album(id)?.song) ?? [] }
+                    RemoteSongList(title: name, albumID: id) { client in try await client.album(id)?.song ?? [] }
+                case .artist(let id, let name): ArtistWatchView(artist: Artist(id: id, name: name))
+                case .artistNamed(let name): ArtistLookupView(name: name)
                 }
             }
         }
@@ -81,6 +99,8 @@ struct WatchRootView: View {
 enum WatchRoute: Hashable {
     case nowPlaying, downloaded, playlists, albums
     case album(id: String, name: String)
+    case artist(id: String, name: String)
+    case artistNamed(String)
 }
 
 // MARK: - Now Playing
@@ -105,14 +125,14 @@ struct WatchNowPlayingView: View {
 
     var body: some View {
         TabView(selection: $page) {
-            ScrollView {
-                VStack(spacing: 5) {
+            GeometryReader { geo in
+                VStack(spacing: 4) {
                     WatchDeviceButton(showing: $showingDevices)
                         .buttonStyle(.plain)
                         .font(.caption2)
 
                     artwork
-                        .frame(width: 74, height: 74)
+                        .frame(width: artworkSize(for: geo.size.height), height: artworkSize(for: geo.size.height))
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                         .frame(maxWidth: .infinity)
                         .overlay(alignment: .leading) {
@@ -139,7 +159,11 @@ struct WatchNowPlayingView: View {
                     VStack(spacing: 0) {
                         Text(session.currentTitle).font(.headline).lineLimit(1)
                         if let artist = local ? player.current?.artist : session.artist, !artist.isEmpty {
-                            Text(artist).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            Button { openArtist(artist) } label: {
+                                Text(artist).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Opens the artist")
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -157,7 +181,9 @@ struct WatchNowPlayingView: View {
                         TimelineView(.periodic(from: .now, by: 1)) { context in
                             let duration = local ? Double(player.current?.duration ?? 0) : session.duration
                             let elapsed = local ? player.elapsed : session.elapsed(at: context.date)
-                            if duration > 0 { ProgressView(value: min(duration, elapsed), total: duration) }
+                            if duration > 0 {
+                                ScrubBar(elapsed: min(duration, elapsed), duration: duration, enabled: controlsEnabled) { session.control(.seek, position: $0) }
+                            }
                         }
                     }
                     if session.switching { ProgressView().controlSize(.mini) }
@@ -168,18 +194,59 @@ struct WatchNowPlayingView: View {
                     }
                 }
                 .padding(.horizontal, 4)
+                .frame(width: geo.size.width, height: geo.size.height)
             }
             .containerBackground(session.accent.color.gradient.opacity(0.38), for: .tabView)
             .tag(Page.playback)
 
             List {
-                Section("Up Next") {
-                    if upNext.isEmpty { Text("Nothing queued").foregroundStyle(.secondary) }
-                    ForEach(Array(upNext.enumerated()), id: \.offset) { index, title in
-                        Button { session.control(.jump, index: index) } label: {
-                            Text(title).font(.footnote).lineLimit(2)
+                if hasTrack {
+                    let shuffleOn = local ? player.shuffleOn : session.shuffleOn
+                    let repeatMode = local ? player.repeatMode.rawValue : session.repeatRaw
+                    HStack(spacing: 8) {
+                        Button { session.control(.toggleShuffle) } label: {
+                            Label("Shuffle", systemImage: "shuffle").labelStyle(.iconOnly).frame(maxWidth: .infinity)
                         }
-                        .disabled(!controlsEnabled)
+                        .buttonStyle(.bordered)
+                        .tint(shuffleOn ? .accentColor : .gray)
+                        .accessibilityLabel("Shuffle")
+                        .accessibilityValue(shuffleOn ? "On" : "Off")
+                        Button { session.control(.cycleRepeat) } label: {
+                            Label("Repeat", systemImage: repeatMode == "one" ? "repeat.1" : "repeat")
+                                .labelStyle(.iconOnly).frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(repeatMode == "off" ? .gray : .accentColor)
+                        .accessibilityLabel("Repeat")
+                        .accessibilityValue(repeatMode == "off" ? "Off" : repeatMode == "all" ? "All" : "One")
+                    }
+                    .disabled(!controlsEnabled)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+                }
+                Section("Up Next") {
+                    if local {
+                        let upcoming = player.upcoming
+                        if upcoming.isEmpty { Text("Nothing queued").foregroundStyle(.secondary) }
+                        ForEach(Array(upcoming.enumerated()), id: \.offset) { index, song in
+                            Button { session.control(.jump, index: index) } label: {
+                                HStack {
+                                    WatchArtwork(id: song.coverArt).frame(width: 30, height: 30)
+                                    VStack(alignment: .leading) {
+                                        Text(song.title).font(.footnote).lineLimit(1)
+                                        Text(song.artist ?? "").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        if upNext.isEmpty { Text("Nothing queued").foregroundStyle(.secondary) }
+                        ForEach(Array(upNext.enumerated()), id: \.offset) { index, title in
+                            Button { session.control(.jump, index: index) } label: {
+                                Text(title).font(.footnote).lineLimit(2)
+                            }
+                            .disabled(!controlsEnabled)
+                        }
                     }
                 }
             }
@@ -187,6 +254,20 @@ struct WatchNowPlayingView: View {
         }
         .tabViewStyle(.verticalPage)
         .task(id: player.current?.id) { await session.refreshLocalFavourite() }
+    }
+
+    /// Everything on the Playback page must fit without scrolling, otherwise the Digital Crown
+    /// scrolls the page instead of changing the volume. Artwork takes whatever height is left.
+    private func openArtist(_ name: String) {
+        if let id = local ? player.current?.artistId : session.artistID, !id.isEmpty {
+            store.path.append(.artist(id: id, name: name))
+        } else {
+            store.path.append(.artistNamed(name))
+        }
+    }
+
+    private func artworkSize(for height: CGFloat) -> CGFloat {
+        max(44, min(74, height - 168))
     }
 
     private var artwork: some View {
@@ -206,11 +287,50 @@ struct WatchNowPlayingView: View {
         Button { session.control(command) } label: {
             Image(systemName: icon)
                 .font(command == .togglePlay ? .title2 : .body)
-                .frame(maxWidth: .infinity, minHeight: 44)
+                .frame(maxWidth: .infinity, minHeight: 38)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
+    }
+}
+
+/// Progress bar. On the Watch's own playback, tap along it to jump there (a tap, not a drag, so
+/// swiping up to Up Next still works from the bottom of the screen).
+private struct ScrubBar: View {
+    let elapsed: Double
+    let duration: Double
+    let enabled: Bool
+    let onSeek: (Double) -> Void
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.22))
+                Capsule().fill(.tint).frame(width: geo.size.width * (duration > 0 ? min(1, elapsed / duration) : 0))
+            }
+            .frame(height: 6)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                SpatialTapGesture().onEnded { value in
+                    onSeek(min(max(value.location.x / max(geo.size.width, 1), 0), 1) * duration)
+                },
+                including: enabled ? .all : .none
+            )
+        }
+        .frame(height: 26)
+        .accessibilityElement()
+        .accessibilityLabel("Track progress")
+        .accessibilityValue("\(Int(elapsed / 60)) minutes \(Int(elapsed) % 60) seconds of \(Int(duration / 60)) minutes \(Int(duration) % 60) seconds")
+        .accessibilityAdjustableAction { direction in
+            guard enabled else { return }
+            switch direction {
+            case .increment: onSeek(min(duration, elapsed + 10))
+            case .decrement: onSeek(max(0, elapsed - 10))
+            @unknown default: break
+            }
+        }
     }
 }
 
@@ -245,30 +365,50 @@ private struct CrownVolumeControl: WKInterfaceObjectRepresentable {
 
 private struct WatchDeviceButton: View {
     @Environment(WatchSession.self) private var session
+    @Environment(WatchPlayer.self) private var player
     @Binding var showing: Bool
+    @State private var showingOutput = false
+
+    private var local: Bool { session.device == .watch }
+    private var title: String { local ? (player.outputName ?? "Choose Output") : session.device.name }
+    private var icon: String { local ? player.outputIcon : session.device.icon }
 
     var body: some View {
         Button { showing = true } label: {
             HStack(spacing: 5) {
-                Label(session.device.name, systemImage: session.device.icon)
+                Label(title, systemImage: icon).lineLimit(1)
                 Image(systemName: "chevron.down").font(.caption2)
             }
         }
-        .accessibilityLabel("Playing on \(session.device.name). Change device")
+        .accessibilityLabel(local ? "Playing on Apple Watch through \(player.outputName ?? "no output"). Change device or output"
+                                  : "Playing on \(session.device.name). Change device")
         .disabled(session.switching)
         .sheet(isPresented: $showing) {
             NavigationStack {
-                List(session.availableDevices) { device in
-                    Button {
-                        showing = false
-                        Task { await session.select(device) }
-                    } label: {
-                        Label(device.name, systemImage: device == session.device ? "checkmark" : device.icon)
+                List {
+                    Section("Play on") {
+                        ForEach(session.availableDevices) { device in
+                            Button {
+                                showing = false
+                                Task { await session.select(device) }
+                            } label: {
+                                Label(device.name, systemImage: device == session.device ? "checkmark" : device.icon)
+                            }
+                        }
+                    }
+                    if local {
+                        Section("Apple Watch audio") {
+                            Button { showingOutput = true } label: {
+                                Label(player.outputName ?? "Choose AirPods or speaker", systemImage: player.outputIcon)
+                            }
+                        }
                     }
                 }
                 .navigationTitle("Play on")
+                .sheet(isPresented: $showingOutput) { NowPlayingView() }
             }
         }
+        .onAppear { player.refreshOutput() }
     }
 }
 
@@ -403,7 +543,7 @@ private struct DownloadedSongsView: View {
                 PlayButtons(songs: songs, alwaysStartSelection: playlist != nil)
                 WatchDeviceButton(showing: $showingDevices)
                 ForEach(Array(songs.enumerated()), id: \.offset) { index, song in
-                    WatchSongRow(song: song) { Task { await session.play(songs, startAt: index) } }
+                    WatchSongRow(song: song, menu: false) { Task { await session.play(songs, startAt: index) } }
                         .deleteDisabled(playlist != nil || !downloads.canRemoveTrack(song.id))
                 }
                 .onDelete { offsets in
@@ -430,47 +570,155 @@ private struct DownloadedSongsView: View {
     }
 }
 
-struct PlaylistsWatchView: View {
-    @Environment(WatchStore.self) private var store
-    @State private var playlists: [Playlist] = []
+/// Shown when a server request fails, so an empty screen is never mistaken for an empty library.
+private struct LoadFailedRow: View {
+    let retry: () -> Void
 
     var body: some View {
-        List(playlists) { playlist in
-            NavigationLink {
-                RemoteSongList(title: playlist.name, playlistID: playlist.id) { client in (try? await client.playlist(playlist.id)?.entry) ?? [] }
-            } label: {
-                VStack(alignment: .leading) {
-                    Text(playlist.name)
-                    Text("\(playlist.songCount ?? 0) songs").font(.caption2).foregroundStyle(.secondary)
-                }
-            }
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Couldn’t load", systemImage: "wifi.exclamationmark").font(.footnote)
+            Text("Check your connection and server.").font(.caption2).foregroundStyle(.secondary)
+            Button("Try Again", action: retry)
         }
-        .overlay { if playlists.isEmpty { ProgressView() } }
-        .navigationTitle("Playlists")
-        .task { if let client = store.client { playlists = (try? await client.playlists()) ?? [] } }
+        .listRowBackground(Color.clear)
     }
 }
 
-struct AlbumsWatchView: View {
+struct PlaylistsWatchView: View {
     @Environment(WatchStore.self) private var store
-    @State private var albums: [Album] = []
+    @State private var playlists: [Playlist]?
+    @State private var failed = false
+    @State private var query = ""
+
+    private var shown: [Playlist] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (playlists ?? []).filter { q.isEmpty || $0.name.localizedCaseInsensitiveContains(q) }
+    }
 
     var body: some View {
-        List(albums) { album in
-            NavigationLink {
-                RemoteSongList(title: album.name, albumID: album.id) { client in (try? await client.album(album.id)?.song) ?? [] }
-            } label: { AlbumWatchRow(album: album) }
-        }
-        .overlay { if albums.isEmpty { ProgressView() } }
-        .navigationTitle("Albums")
-        .task {
-            guard let client = store.client else { return }
-            async let recent = try? client.albumList("recent", size: 25)
-            async let newest = try? client.albumList("newest", size: 25)
-            albums = ((await recent ?? []) + (await newest ?? [])).reduce(into: [Album]()) { acc, a in
-                if !acc.contains(where: { $0.id == a.id }) { acc.append(a) }
+        List {
+            if failed {
+                LoadFailedRow { Task { await load() } }
+            } else if playlists == nil {
+                ProgressView()
+            } else if shown.isEmpty {
+                Text(query.isEmpty ? "No playlists yet" : "No results").font(.footnote).foregroundStyle(.secondary)
+            }
+            ForEach(shown) { playlist in
+                NavigationLink {
+                    RemoteSongList(title: playlist.name, playlistID: playlist.id) { client in try await client.playlist(playlist.id)?.entry ?? [] }
+                } label: {
+                    VStack(alignment: .leading) {
+                        Text(playlist.name).lineLimit(2)
+                        Text("\(playlist.songCount ?? 0) songs").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
             }
         }
+        .searchable(text: $query, prompt: "Playlists")
+        .navigationTitle("Playlists")
+        .task { if playlists == nil { await load() } }
+    }
+
+    private func load() async {
+        guard let client = store.client else { failed = true; return }
+        failed = false
+        do { playlists = try await client.playlists() } catch { if !Task.isCancelled { failed = true } }
+    }
+}
+
+/// The whole album library, loaded in pages, sorted by album or artist, with an A–Z jump.
+struct AlbumsWatchView: View {
+    @Environment(WatchStore.self) private var store
+    enum Sort: String { case name = "alphabeticalByName", artist = "alphabeticalByArtist" }
+    @State private var sort = Sort.name
+    @State private var albums: [Album] = []
+    @State private var loading = true
+    @State private var failed = false
+    @State private var query = ""
+    @State private var showingJump = false
+
+    private func letter(for album: Album) -> String {
+        let key = (sort == .artist ? album.artist ?? album.name : album.name)
+            .trimmingCharacters(in: .whitespaces)
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            .uppercased()
+        guard let first = key.first, first.isLetter else { return "#" }
+        return String(first)
+    }
+
+    private var sections: [(name: String, albums: [Album])] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered = albums.filter {
+            q.isEmpty || $0.name.localizedCaseInsensitiveContains(q) || ($0.artist ?? "").localizedCaseInsensitiveContains(q)
+        }
+        let grouped = Dictionary(grouping: filtered, by: letter(for:))
+        return grouped.keys.sorted { $0 == "#" ? true : $1 == "#" ? false : $0 < $1 }.map { ($0, grouped[$0] ?? []) }
+    }
+
+    var body: some View {
+        let sections = sections
+        ScrollViewReader { proxy in
+            List {
+                if query.isEmpty {
+                    Picker("Sort by", selection: $sort) {
+                        Text("Album").tag(Sort.name)
+                        Text("Artist").tag(Sort.artist)
+                    }
+                }
+                if failed && albums.isEmpty {
+                    LoadFailedRow { Task { await load() } }
+                }
+                ForEach(sections, id: \.name) { section in
+                    Section(section.name) {
+                        ForEach(section.albums) { album in
+                            NavigationLink {
+                                RemoteSongList(title: album.name, albumID: album.id) { client in try await client.album(album.id)?.song ?? [] }
+                            } label: { AlbumWatchRow(album: album) }
+                        }
+                    }
+                    .id(section.name)
+                }
+                if loading && !failed { ProgressView() }
+                else if albums.isEmpty && !failed { Text("No albums").font(.footnote).foregroundStyle(.secondary) }
+                else if !query.isEmpty && sections.isEmpty { Text("No results").font(.footnote).foregroundStyle(.secondary) }
+            }
+            .toolbar {
+                if query.isEmpty && sections.count > 1 {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { showingJump = true } label: { Text("A–Z").font(.caption2.bold()).foregroundStyle(.white) }
+                            .accessibilityLabel("Jump to letter")
+                    }
+                }
+            }
+            .sheet(isPresented: $showingJump) {
+                LetterJumpView(letters: sections.map(\.name)) { letter in
+                    showingJump = false
+                    withAnimation { proxy.scrollTo(letter, anchor: .top) }
+                }
+            }
+        }
+        .searchable(text: $query, prompt: "Albums")
+        .navigationTitle("Albums")
+        .task(id: sort) { await load() }
+    }
+
+    /// Pages of 500 (the server maximum) appear as they arrive, so big libraries start showing at once.
+    private func load() async {
+        guard let client = store.client else { failed = true; loading = false; return }
+        failed = false
+        loading = true
+        albums = []
+        var offset = 0
+        do {
+            while true {
+                let page = try await client.albumList(sort.rawValue, size: 500, offset: offset)
+                albums += page
+                if page.count < 500 { break }
+                offset += 500
+            }
+        } catch { if !Task.isCancelled { failed = true } }
+        loading = false
     }
 }
 
@@ -480,7 +728,9 @@ struct AlbumsWatchView: View {
 struct ArtistsWatchView: View {
     @Environment(WatchStore.self) private var store
     @State private var index: [ArtistIndexEntry]?
+    @State private var failed = false
     @State private var query = ""
+    @State private var showingJump = false
 
     private var sections: [(name: String, artists: [Artist])] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -490,28 +740,103 @@ struct ArtistsWatchView: View {
         }
     }
 
+    private var canJump: Bool { query.isEmpty && sections.count > 1 }
+
     var body: some View {
-        List {
-            ForEach(sections, id: \.name) { section in
-                Section(section.name) {
-                    ForEach(section.artists) { artist in
-                        NavigationLink { ArtistWatchView(artist: artist) } label: { ArtistWatchRow(artist: artist) }
+        ScrollViewReader { proxy in
+            List {
+                if failed { LoadFailedRow { Task { await load() } } }
+                ForEach(sections, id: \.name) { section in
+                    Section(section.name) {
+                        ForEach(section.artists) { artist in
+                            NavigationLink { ArtistWatchView(artist: artist) } label: { ArtistWatchRow(artist: artist) }
+                        }
+                    }
+                    .id(section.name)
+                }
+            }
+            .overlay {
+                if index == nil && !failed { ProgressView() }
+                else if sections.isEmpty && !failed {
+                    Text(query.isEmpty ? "No artists" : "No results").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .toolbar {
+                if canJump {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { showingJump = true } label: { Text("A–Z").font(.caption2.bold()).foregroundStyle(.white) }
+                            .accessibilityLabel("Jump to letter")
                     }
                 }
             }
-        }
-        .overlay {
-            if index == nil { ProgressView() }
-            else if sections.isEmpty {
-                Text(query.isEmpty ? "No artists" : "No results").font(.footnote).foregroundStyle(.secondary)
+            .sheet(isPresented: $showingJump) {
+                LetterJumpView(letters: sections.map(\.name)) { letter in
+                    showingJump = false
+                    withAnimation { proxy.scrollTo(letter, anchor: .top) }
+                }
             }
         }
         .searchable(text: $query, prompt: "Artists")
         .navigationTitle("Artists")
-        .task {
-            guard index == nil, let client = store.client else { return }
-            index = (try? await client.artists()) ?? []
+        .task { if index == nil { await load() } }
+    }
+
+    private func load() async {
+        guard let client = store.client else { failed = true; return }
+        failed = false
+        do { index = try await client.artists() } catch { if !Task.isCancelled { failed = true } }
+    }
+}
+
+/// Step through letters with the Digital Crown (one letter per click) or a vertical swipe,
+/// then tap the big letter to jump the list there. Deliberately not scrollable, so the crown
+/// belongs to this view alone.
+private struct LetterJumpView: View {
+    let letters: [String]
+    let onPick: (String) -> Void
+    @State private var position = 0.0
+    @State private var dragStart: Double?
+
+    private var selected: Int { min(max(Int(position.rounded()), 0), letters.count - 1) }
+    private var maxPosition: Double { Double(max(letters.count - 1, 0)) }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Text(letters[selected])
+                .font(.system(size: 72, weight: .bold, design: .rounded))
+                .foregroundStyle(.white)
+                .minimumScaleFactor(0.5)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.tint, in: RoundedRectangle(cornerRadius: 24))
+                .contentShape(RoundedRectangle(cornerRadius: 24))
+                .onTapGesture { onPick(letters[selected]) }
+                .accessibilityElement()
+                .accessibilityLabel("Jump to \(letters[selected])")
+                .accessibilityValue("\(selected + 1) of \(letters.count)")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAdjustableAction { direction in
+                    switch direction {
+                    case .increment: position = min(position.rounded() + 1, maxPosition)
+                    case .decrement: position = max(position.rounded() - 1, 0)
+                    @unknown default: break
+                    }
+                }
+            Text("Turn the Digital Crown or swipe, then tap")
+                .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 10)
+                .onChanged { value in
+                    let start = dragStart ?? position
+                    dragStart = start
+                    position = min(max(start - value.translation.height / 24, 0), maxPosition)
+                }
+                .onEnded { _ in dragStart = nil }
+        )
+        .focusable()
+        .digitalCrownRotation($position, from: 0, through: maxPosition, by: 1,
+                              sensitivity: .high, isContinuous: false, isHapticFeedbackEnabled: true)
     }
 }
 
@@ -536,13 +861,16 @@ struct ArtistWatchView: View {
     let artist: Artist
     @Environment(WatchStore.self) private var store
     @State private var albums: [Album]?
+    @State private var failed = false
 
     var body: some View {
         List {
             NavigationLink {
-                RemoteSongList(title: artist.name) { client in (try? await client.topSongs(artist: artist.name, count: 30)) ?? [] }
+                RemoteSongList(title: artist.name) { client in try await client.topSongs(artist: artist.name, count: 30) }
             } label: { Label("Top Songs", systemImage: "star.fill") }
-            if let albums {
+            if failed {
+                LoadFailedRow { Task { await load() } }
+            } else if let albums {
                 if albums.isEmpty { Text("No albums").foregroundStyle(.secondary) }
                 ForEach(albums) { album in
                     NavigationLink { AlbumSongsWatchView(album: album) } label: { AlbumWatchRow(album: album, showArtist: false) }
@@ -552,18 +880,22 @@ struct ArtistWatchView: View {
             }
         }
         .navigationTitle(artist.name)
-        .task {
-            guard albums == nil, let client = store.client else { return }
-            albums = ((try? await client.artist(artist.id))?.album ?? [])
-                .sorted { ($0.year ?? 0) > ($1.year ?? 0) }
-        }
+        .task { if albums == nil { await load() } }
+    }
+
+    private func load() async {
+        guard let client = store.client else { failed = true; return }
+        failed = false
+        do {
+            albums = (try await client.artist(artist.id)?.album ?? []).sorted { ($0.year ?? 0) > ($1.year ?? 0) }
+        } catch { if !Task.isCancelled { failed = true } }
     }
 }
 
 private struct AlbumSongsWatchView: View {
     let album: Album
     var body: some View {
-        RemoteSongList(title: album.name, albumID: album.id) { client in (try? await client.album(album.id)?.song) ?? [] }
+        RemoteSongList(title: album.name, albumID: album.id) { client in try await client.album(album.id)?.song ?? [] }
     }
 }
 
@@ -607,12 +939,18 @@ struct SearchWatchView: View {
                         ForEach(artists) { artist in
                             NavigationLink { ArtistWatchView(artist: artist) } label: { ArtistWatchRow(artist: artist) }
                         }
+                        if artists.count >= 6 {
+                            NavigationLink("See All Artists") { SearchAllView(query: trimmed, category: .artists) }
+                        }
                     }
                 }
                 if !albums.isEmpty {
                     Section("Albums") {
                         ForEach(albums) { album in
                             NavigationLink { AlbumSongsWatchView(album: album) } label: { AlbumWatchRow(album: album) }
+                        }
+                        if albums.count >= 8 {
+                            NavigationLink("See All Albums") { SearchAllView(query: trimmed, category: .albums) }
                         }
                     }
                 }
@@ -621,6 +959,9 @@ struct SearchWatchView: View {
                         ForEach(Array(songs.enumerated()), id: \.offset) { i, song in
                             WatchSongRow(song: song) { Task { await session.play(songs, startAt: i) } }
                         }
+                        if songs.count >= 15 {
+                            NavigationLink("See All Songs") { SearchAllView(query: trimmed, category: .songs) }
+                        }
                     }
                 }
             } else if failed {
@@ -628,11 +969,20 @@ struct SearchWatchView: View {
             } else if trimmed.isEmpty {
                 Label("Search artists, albums and songs", systemImage: "magnifyingglass")
                     .font(.footnote).foregroundStyle(.secondary)
+                if !store.recents.searches.isEmpty {
+                    Section("Recent") {
+                        ForEach(store.recents.searches, id: \.self) { recent in
+                            Button { query = recent } label: { Label(recent, systemImage: "clock") }
+                        }
+                        Button("Clear Recents", role: .destructive) { store.recents.clearSearches() }
+                    }
+                }
             } else {
                 ProgressView()
             }
         }
         .searchable(text: $query, prompt: "Search")
+        .onSubmit(of: .search) { store.recents.recordSearch(trimmed) }
         .navigationTitle("Search")
         .task(id: trimmed) {
             results = nil
@@ -655,27 +1005,138 @@ struct SearchWatchView: View {
     }
 }
 
+/// Opens an artist when only the name is known (Now Playing from an iPhone, songs without an artist id).
+struct ArtistLookupView: View {
+    let name: String
+    @Environment(WatchStore.self) private var store
+    @State private var artist: Artist?
+    @State private var failed = false
+    @State private var notFound = false
+
+    var body: some View {
+        Group {
+            if let artist { ArtistWatchView(artist: artist) }
+            else {
+                List {
+                    if failed { LoadFailedRow { Task { await find() } } }
+                    else if notFound { Text("Couldn’t find “\(name)”").font(.footnote).foregroundStyle(.secondary) }
+                    else { ProgressView() }
+                }
+                .navigationTitle(name)
+            }
+        }
+        .task { if artist == nil { await find() } }
+    }
+
+    private func find() async {
+        guard let client = store.client else { failed = true; return }
+        failed = false
+        notFound = false
+        do {
+            let found = try await client.search(name, artists: 5, albums: 0, songs: 0).artist ?? []
+            artist = found.first { $0.name.caseInsensitiveCompare(name) == .orderedSame } ?? found.first
+            notFound = artist == nil
+        } catch { if !Task.isCancelled { failed = true } }
+    }
+}
+
+/// A recently played album or playlist, opened from Home.
+private struct RecentItemView: View {
+    let item: WatchRecents.Item
+
+    var body: some View {
+        switch item.kind {
+        case .album:
+            RemoteSongList(title: item.name, albumID: item.id) { client in try await client.album(item.id)?.song ?? [] }
+        case .playlist:
+            RemoteSongList(title: item.name, playlistID: item.id) { client in try await client.playlist(item.id)?.entry ?? [] }
+        }
+    }
+}
+
+/// The full result list for one Search category.
+private struct SearchAllView: View {
+    enum Category { case artists, albums, songs }
+    let query: String
+    let category: Category
+    @Environment(WatchStore.self) private var store
+    @Environment(WatchSession.self) private var session
+    @State private var results: SearchResult?
+    @State private var failed = false
+
+    var body: some View {
+        List {
+            if failed { LoadFailedRow { Task { await load() } } }
+            else if let results {
+                switch category {
+                case .artists:
+                    ForEach(results.artist ?? []) { artist in
+                        NavigationLink { ArtistWatchView(artist: artist) } label: { ArtistWatchRow(artist: artist) }
+                    }
+                case .albums:
+                    ForEach(results.album ?? []) { album in
+                        NavigationLink { AlbumSongsWatchView(album: album) } label: { AlbumWatchRow(album: album) }
+                    }
+                case .songs:
+                    let songs = results.song ?? []
+                    ForEach(Array(songs.enumerated()), id: \.offset) { i, song in
+                        WatchSongRow(song: song) { Task { await session.play(songs, startAt: i) } }
+                    }
+                }
+            } else { ProgressView() }
+        }
+        .navigationTitle(query)
+        .task { if results == nil { await load() } }
+    }
+
+    private func load() async {
+        guard let client = store.client else { failed = true; return }
+        failed = false
+        do {
+            switch category {
+            case .artists: results = try await client.search(query, artists: 100, albums: 0, songs: 0)
+            case .albums: results = try await client.search(query, artists: 0, albums: 100, songs: 0)
+            case .songs: results = try await client.search(query, artists: 0, albums: 0, songs: 100)
+            }
+        } catch { if !Task.isCancelled { failed = true } }
+    }
+}
+
 /// Songs loaded from the server, with Play, Shuffle and Download for offline use.
 struct RemoteSongList: View {
     let title: String
     var playlistID: String? = nil
     var albumID: String? = nil
-    let load: (SubsonicClient) async -> [Song]
+    let load: (SubsonicClient) async throws -> [Song]
     @Environment(WatchStore.self) private var store
     @Environment(WatchSession.self) private var session
     @State private var songs: [Song]?
+    @State private var failed = false
     @State private var showingDevices = false
+
+    private func recordRecent(_ songs: [Song]) {
+        if let albumID {
+            store.recents.record(.init(kind: .album, id: albumID, name: title, coverArt: songs.first?.coverArt))
+        } else if let playlistID {
+            store.recents.record(.init(kind: .playlist, id: playlistID, name: title, coverArt: songs.first?.coverArt))
+        }
+    }
 
     var body: some View {
         List {
-            if let songs {
+            if failed {
+                LoadFailedRow { Task { await reload() } }
+            } else if let songs {
                 if songs.isEmpty { Text("No songs").foregroundStyle(.secondary) }
                 else {
-                    PlayButtons(songs: songs)
+                    PlayButtons(songs: songs, onStart: { recordRecent(songs) })
                     WatchDeviceButton(showing: $showingDevices)
                     downloadButton(songs)
                     ForEach(Array(songs.enumerated()), id: \.offset) { i, song in
-                        WatchSongRow(song: song) { Task { await session.play(songs, startAt: i) } }
+                        WatchSongRow(song: song) {
+                            recordRecent(songs)
+                            Task { await session.play(songs, startAt: i) }
+                        }
                     }
                 }
             } else {
@@ -691,10 +1152,13 @@ struct RemoteSongList: View {
         } message: {
             Text(session.commandError ?? "")
         }
-        .task {
-            guard songs == nil, let client = store.client else { return }
-            songs = await load(client)
-        }
+        .task { if songs == nil { await reload() } }
+    }
+
+    private func reload() async {
+        guard let client = store.client else { failed = true; return }
+        failed = false
+        do { songs = try await load(client) } catch { if !Task.isCancelled { failed = true } }
     }
 
     @ViewBuilder
@@ -730,6 +1194,7 @@ struct RemoteSongList: View {
 struct PlayButtons: View {
     let songs: [Song]
     var alwaysStartSelection = false
+    var onStart: (() -> Void)? = nil
     @Environment(WatchSession.self) private var session
 
     var body: some View {
@@ -738,14 +1203,14 @@ struct PlayButtons: View {
         HStack(spacing: 8) {
             Button {
                 if active { session.control(.togglePlay) }
-                else { Task { await session.play(songs) } }
+                else { onStart?(); Task { await session.play(songs) } }
             } label: {
                 Label(pause ? "Pause" : "Play", systemImage: pause ? "pause.fill" : "play.fill")
                     .labelStyle(.iconOnly).frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .accessibilityLabel(pause ? "Pause" : "Play")
-            Button { Task { await session.play(songs, shuffled: true) } } label: {
+            Button { onStart?(); Task { await session.play(songs, shuffled: true) } } label: {
                 Label("Shuffle", systemImage: "shuffle").labelStyle(.iconOnly).frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
@@ -759,9 +1224,17 @@ struct PlayButtons: View {
 
 struct WatchSongRow: View {
     let song: Song
+    /// Songs in Downloaded keep swipe-to-delete, so they opt out of the More menu.
+    var menu = true
     let action: () -> Void
     @Environment(WatchStore.self) private var store
     @Environment(WatchSession.self) private var session
+    @Environment(WatchPlayer.self) private var player
+    @State private var starred: Bool?
+    @State private var showingMenu = false
+
+    private var isStarred: Bool { starred ?? (song.starred != nil) }
+    private var canQueue: Bool { session.device == .watch && player.current != nil }
 
     var body: some View {
         Button(action: action) {
@@ -778,6 +1251,48 @@ struct WatchSongRow: View {
                     ProgressView().frame(width: 14, height: 14)
                 }
             }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if menu {
+                Button { showingMenu = true } label: { Label("More", systemImage: "ellipsis") }
+                    .tint(.gray)
+            }
+        }
+        .confirmationDialog(song.title, isPresented: $showingMenu, titleVisibility: .visible) {
+            if canQueue {
+                Button { player.playNext(song) } label: { Label("Play Next", systemImage: "text.insert") }
+                Button { player.enqueue(song) } label: { Label("Add to Queue", systemImage: "text.append") }
+            }
+            if store.client != nil {
+                Button { toggleStar() } label: {
+                    Label(isStarred ? "Remove Favourite" : "Favourite", systemImage: isStarred ? "star.slash" : "star")
+                }
+            }
+            if !store.downloads.isDownloaded(song.id), !store.downloads.inProgress.contains(song.id),
+               store.downloads.canRequestDownloads() {
+                Button { store.downloads.download([song]) } label: { Label("Download", systemImage: "arrow.down.circle") }
+            }
+            if let artist = song.artist, !artist.isEmpty {
+                Button {
+                    if let id = song.artistId, !id.isEmpty { store.path.append(.artist(id: id, name: artist)) }
+                    else { store.path.append(.artistNamed(artist)) }
+                } label: { Label("Go to Artist", systemImage: "music.mic") }
+            }
+            if let albumID = song.albumId, !albumID.isEmpty {
+                Button { store.path.append(.album(id: albumID, name: song.album ?? "Album")) } label: {
+                    Label("Go to Album", systemImage: "square.stack")
+                }
+            }
+        }
+    }
+
+    private func toggleStar() {
+        guard let client = store.client else { return }
+        let target = !isStarred
+        starred = target
+        Task {
+            do { try await client.setStar(song.id, kind: .song, on: target) }
+            catch { starred = !target }
         }
     }
 }

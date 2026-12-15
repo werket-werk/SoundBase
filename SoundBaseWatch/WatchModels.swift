@@ -12,6 +12,7 @@ final class WatchStore {
     private(set) var client: SubsonicClient?
     let downloads = DownloadManager()
     let player = WatchPlayer()
+    let recents = WatchRecents()
     var path: [WatchRoute] = []
 
     @ObservationIgnored private let credsKey = "watchCreds"
@@ -25,6 +26,7 @@ final class WatchStore {
         }
         player.urlProvider = { [weak self] song in self?.playbackURL(for: song) }
         player.artworkProvider = { [weak self] song in await self?.artwork(for: song) }
+        player.loadArtworkForCurrent()
     }
 
     func setCredentials(_ data: Data) {
@@ -68,6 +70,49 @@ final class WatchStore {
 
 }
 
+// MARK: - Recently played albums/playlists and recent searches
+
+@Observable @MainActor
+final class WatchRecents {
+    struct Item: Codable, Identifiable, Hashable {
+        enum Kind: String, Codable { case album, playlist }
+        var kind: Kind
+        var id: String
+        var name: String
+        var coverArt: String?
+    }
+
+    private(set) var items: [Item]
+    private(set) var searches: [String]
+
+    init() {
+        let defaults = UserDefaults.standard
+        items = defaults.data(forKey: "watchRecentItems").flatMap { try? JSONDecoder().decode([Item].self, from: $0) } ?? []
+        searches = defaults.stringArray(forKey: "watchRecentSearches") ?? []
+    }
+
+    func record(_ item: Item) {
+        items.removeAll { $0.kind == item.kind && $0.id == item.id }
+        items.insert(item, at: 0)
+        items = Array(items.prefix(8))
+        if let data = try? JSONEncoder().encode(items) { UserDefaults.standard.set(data, forKey: "watchRecentItems") }
+    }
+
+    func recordSearch(_ query: String) {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        searches.removeAll { $0.caseInsensitiveCompare(q) == .orderedSame }
+        searches.insert(q, at: 0)
+        searches = Array(searches.prefix(6))
+        UserDefaults.standard.set(searches, forKey: "watchRecentSearches")
+    }
+
+    func clearSearches() {
+        searches = []
+        UserDefaults.standard.removeObject(forKey: "watchRecentSearches")
+    }
+}
+
 // MARK: - On-watch player (Bluetooth headphones / speaker)
 
 @Observable @MainActor
@@ -77,7 +122,13 @@ final class WatchPlayer {
     private(set) var isPlaying = false
     private(set) var error: String?
     var current: Song? { queue.indices.contains(index) ? queue[index] : nil }
-    var elapsed: Double { av.currentTime().seconds.isFinite ? max(0, av.currentTime().seconds) : 0 }
+    var elapsed: Double {
+        if av.currentItem == nil { return resumePosition }
+        return av.currentTime().seconds.isFinite ? max(0, av.currentTime().seconds) : 0
+    }
+    /// Where the current output is going (for example AirPods), or nil when none is chosen yet.
+    private(set) var outputName: String?
+    private(set) var outputIcon = "speaker.slash"
     var currentArtwork: UIImage? { artwork?.id == current?.id ? artwork?.image : nil }
     var transferSnapshot: PlaybackTransfer? {
         guard current != nil else { return nil }
@@ -87,6 +138,13 @@ final class WatchPlayer {
     @ObservationIgnored var urlProvider: ((Song) -> URL?)?
     @ObservationIgnored var artworkProvider: ((Song) async -> UIImage?)?
     private var artwork: (id: String, image: UIImage)?
+    @ObservationIgnored private var resumePosition = 0.0
+    @ObservationIgnored private var originalOrder: [Song]?
+    enum RepeatMode: String { case off, all, one }
+    private(set) var shuffleOn = false
+    private(set) var repeatMode = RepeatMode.off
+    /// Upcoming tracks after the current one, for the Up Next page.
+    var upcoming: [Song] { queue.indices.contains(index) ? Array(queue.dropFirst(index + 1).prefix(30)) : [] }
     @ObservationIgnored private let av = AVQueuePlayer()
     @ObservationIgnored private var kvo: NSKeyValueObservation?
     @ObservationIgnored private var itemObservation: NSKeyValueObservation?
@@ -105,6 +163,69 @@ final class WatchPlayer {
         center.togglePlayPauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.toggle() }; return .success }
         center.nextTrackCommand.addTarget { [weak self] _ in Task { @MainActor in self?.next() }; return .success }
         center.previousTrackCommand.addTarget { [weak self] _ in Task { @MainActor in self?.previous() }; return .success }
+        NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshOutput() }
+        }
+        refreshOutput()
+        restore()
+    }
+
+    // MARK: Audio output
+
+    func refreshOutput() {
+        guard let port = AVAudioSession.sharedInstance().currentRoute.outputs.first else {
+            outputName = nil
+            outputIcon = "speaker.slash"
+            return
+        }
+        outputName = port.portName
+        switch port.portType {
+        case .bluetoothA2DP, .bluetoothLE, .bluetoothHFP:
+            outputIcon = port.portName.localizedCaseInsensitiveContains("airpods") ? "airpods" : "headphones"
+        default:
+            outputIcon = "speaker.wave.2.fill"
+        }
+    }
+
+    // MARK: Saved queue (so reopening the app shows what you were listening to on the Watch)
+
+    private struct SavedState: Codable {
+        var queue: [Song]
+        var index: Int
+        var position: Double
+    }
+
+    private static var stateURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        return base.appendingPathComponent("watch-player-state.json")
+    }
+
+    func persist() {
+        guard current != nil else { return }
+        let state = SavedState(queue: queue, index: index, position: elapsed)
+        if let data = try? JSONEncoder().encode(state) { try? data.write(to: Self.stateURL, options: .atomic) }
+    }
+
+    private func restore() {
+        guard let data = try? Data(contentsOf: Self.stateURL),
+              let state = try? JSONDecoder().decode(SavedState.self, from: data),
+              state.queue.indices.contains(state.index) else { return }
+        queue = state.queue
+        index = state.index
+        resumePosition = max(0, state.position)
+        updateNowPlaying()
+    }
+
+    /// Call once the artwork provider exists, so a restored track shows its cover.
+    func loadArtworkForCurrent() {
+        guard let song = current else { return }
+        let id = song.id
+        Task {
+            guard let image = await artworkProvider?(song), current?.id == id else { return }
+            artwork = (id, image)
+            updateNowPlaying()
+        }
     }
 
     func prepare(_ transfer: PlaybackTransfer) async -> URL? {
@@ -118,6 +239,8 @@ final class WatchPlayer {
 
     func receive(_ transfer: PlaybackTransfer, url: URL) {
         queue = transfer.queue
+        originalOrder = nil
+        shuffleOn = false
         index = transfer.index
         start(url: url, position: transfer.position, playing: transfer.playing)
     }
@@ -133,7 +256,8 @@ final class WatchPlayer {
                 error = "Choose an audio output to play on Apple Watch."
                 return
             }
-            if av.currentItem == nil { start() } else { av.play() }
+            if av.currentItem == nil { start(position: resumePosition) } else { av.play() }
+            refreshOutput()
         }
     }
 
@@ -142,6 +266,10 @@ final class WatchPlayer {
         av.removeAllItems()
         queue = []
         index = 0
+        resumePosition = 0
+        originalOrder = nil
+        shuffleOn = false
+        try? FileManager.default.removeItem(at: Self.stateURL)
         updateNowPlaying()
     }
 
@@ -150,7 +278,10 @@ final class WatchPlayer {
     }
 
     func next() {
-        guard index + 1 < queue.count else { av.pause(); return }
+        guard index + 1 < queue.count else {
+            if repeatMode != .off, !queue.isEmpty { index = 0; start() } else { av.pause() }
+            return
+        }
         index += 1
         start()
     }
@@ -168,11 +299,61 @@ final class WatchPlayer {
     }
 
     private func advance() {
-        if index + 1 < queue.count { index += 1; start() } else { isPlaying = false }
+        if repeatMode == .one { start() }
+        else if index + 1 < queue.count { index += 1; start() }
+        else if repeatMode == .all, !queue.isEmpty { index = 0; start() }
+        else { isPlaying = false }
+    }
+
+    // MARK: Queue editing, shuffle, repeat, seek
+
+    func playNext(_ song: Song) {
+        guard current != nil else { return }
+        queue.insert(song, at: index + 1)
+        originalOrder?.append(song)
+        persist()
+    }
+
+    func enqueue(_ song: Song) {
+        guard current != nil else { return }
+        queue.append(song)
+        originalOrder?.append(song)
+        persist()
+    }
+
+    func toggleShuffle() {
+        guard let song = current else { return }
+        if shuffleOn {
+            if let original = originalOrder {
+                let extra = queue.filter { q in !original.contains { $0.id == q.id } }
+                queue = original + extra
+                index = queue.firstIndex { $0.id == song.id } ?? 0
+            }
+            originalOrder = nil
+        } else {
+            originalOrder = queue
+            let head = Array(queue[...index])
+            queue = head + Array(queue[(index + 1)...]).shuffled()
+        }
+        shuffleOn.toggle()
+        persist()
+    }
+
+    func cycleRepeat() {
+        repeatMode = switch repeatMode { case .off: .all; case .all: .one; case .one: .off }
+    }
+
+    func seek(to seconds: Double) {
+        let target = max(0, seconds)
+        guard av.currentItem != nil else { resumePosition = target; return }
+        av.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        updateNowPlaying()
+        persist()
     }
 
     private func start(url preparedURL: URL? = nil, position: Double = 0, playing: Bool = true) {
         error = nil
+        resumePosition = 0
         av.removeAllItems()
         guard let song = current, let url = preparedURL ?? urlProvider?(song) else {
             error = "This track is unavailable on Apple Watch."
@@ -193,17 +374,14 @@ final class WatchPlayer {
         }
         if playing { av.play() }
         syncStatus()
-        let id = song.id
-        Task {
-            guard let image = await artworkProvider?(song), current?.id == id else { return }
-            artwork = (id, image)
-            updateNowPlaying()
-        }
+        loadArtworkForCurrent()
+        persist()
     }
 
     private func syncStatus() {
         isPlaying = av.timeControlStatus != .paused
         updateNowPlaying()
+        persist()
     }
 
     private func updateNowPlaying() {
@@ -241,12 +419,17 @@ final class WatchSession: NSObject, WCSessionDelegate {
     var upNext: [String] = []
     var reachable = false
     var songID: String?
+    var artistID: String?
+    var shuffleOn = false
+    var repeatRaw = "off"
     var reportedDevice: PlaybackDevice = .phone
     var remoteDevices: [PlaybackDevice] = [.phone]
     private(set) var switching = false
     private(set) var commandError: String?
     private(set) var localLoved = false
     private var selection: PlaybackDevice?
+    /// True until the iPhone has told us its live state this launch (the first message is a replay).
+    private var awaitingLiveState = true
     var accent = AccentTheme.from(UserDefaults.standard.string(forKey: AccentTheme.storageKey))
 
     @ObservationIgnored weak var store: WatchStore?
@@ -363,14 +546,14 @@ final class WatchSession: NSObject, WCSessionDelegate {
         if target != .watch { send(.requestState) }
     }
 
-    func control(_ command: WatchCommand, index: Int? = nil) {
+    func control(_ command: WatchCommand, index: Int? = nil, position: Double? = nil) {
         guard !switching else { return }
         if device != .watch {
             guard availableDevices.contains(device) else {
                 commandError = "\(device.name) is unavailable."
                 return
             }
-            send(command, index: index)
+            send(command, index: index, position: position)
             return
         }
         guard let player = store?.player else { return }
@@ -379,6 +562,9 @@ final class WatchSession: NSObject, WCSessionDelegate {
         case .previous: player.previous()
         case .next: player.next()
         case .jump: if let index { player.jump(to: player.index + 1 + index) }
+        case .toggleShuffle: player.toggleShuffle()
+        case .cycleRepeat: player.cycleRepeat()
+        case .seek: if let position { player.seek(to: position) }
         case .love:
             guard let client = store?.client, let id = player.current?.id else { return }
             Task {
@@ -411,10 +597,11 @@ final class WatchSession: NSObject, WCSessionDelegate {
         return max(0, min(duration, elapsedAt + date.timeIntervalSince1970 - timestamp))
     }
 
-    func send(_ command: WatchCommand, index: Int? = nil) {
+    func send(_ command: WatchCommand, index: Int? = nil, position: Double? = nil) {
         Task {
             var fields: [String: Any] = [:]
             if let index { fields[WatchKey.index] = index }
+            if let position { fields[WatchKey.position] = position }
             guard let reply = await request(command, device: device, fields: fields),
                   reply[WatchKey.success] as? Bool != false else {
                 if command != .requestState { commandError = "Couldn’t reach \(device.name)." }
@@ -437,7 +624,9 @@ final class WatchSession: NSObject, WCSessionDelegate {
         }
     }
 
-    func apply(_ ctx: [String: Any]) {
+    /// `replay` is the last context iPhone sent, delivered again at launch. It can be old, so it may
+    /// update what we show but must never stop or replace playback that is on the Watch.
+    func apply(_ ctx: [String: Any], replay: Bool = false) {
         let incoming = ctx[WatchKey.timestamp] as? Double ?? Date().timeIntervalSince1970
         guard incoming >= timestamp else { return }
         if let creds = ctx[WatchKey.credentials] as? Data { store?.setCredentials(creds) }
@@ -455,14 +644,19 @@ final class WatchSession: NSObject, WCSessionDelegate {
         elapsedAt = ctx[WatchKey.elapsed] as? Double ?? 0
         timestamp = incoming
         songID = ctx[WatchKey.songID] as? String
+        artistID = (ctx[WatchKey.artistID] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        shuffleOn = ctx[WatchKey.shuffle] as? Bool ?? false
+        repeatRaw = ctx[WatchKey.repeatMode] as? String ?? "off"
         reportedDevice = (ctx[WatchKey.destination] as? String).flatMap(PlaybackDevice.init(rawValue:)) ?? .phone
         if let devices = ctx[WatchKey.devices] as? [String] {
             remoteDevices = devices.compactMap(PlaybackDevice.init(rawValue:))
         }
-        if isPlaying, !switching, !previouslyPlaying || priorDevice != reportedDevice {
-            if let player = store?.player, player.current != nil { player.clear() }
+        if !replay, isPlaying, !switching, !previouslyPlaying || priorDevice != reportedDevice || awaitingLiveState {
+            // Stop Watch audio that is actually playing; keep a paused, saved queue for later.
+            if let player = store?.player, player.isPlaying { player.clear() }
             selection = reportedDevice
         }
+        if !replay { awaitingLiveState = false }
         loved = ctx[WatchKey.loved] as? Bool ?? false
         upNext = ctx[WatchKey.upNext] as? [String] ?? []
         artwork = (ctx[WatchKey.artwork] as? Data).flatMap(UIImage.init(data:))
@@ -473,7 +667,7 @@ final class WatchSession: NSObject, WCSessionDelegate {
         let reachable = session.isReachable
         Task { @MainActor in
             self.reachable = reachable
-            self.apply(ctx)
+            self.apply(ctx, replay: true)
             if reachable { self.send(.requestState) }
         }
     }

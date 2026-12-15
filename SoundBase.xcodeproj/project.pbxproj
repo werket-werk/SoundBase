@@ -21,7 +21,9 @@
 		1D6CDD07285EAAAFA5ED8F19 /* GoogleSansBold.bundle in Resources */ = {isa = PBXBuildFile; fileRef = 32CE73DB370EFEEF4DEEFA43 /* GoogleSansBold.bundle */; };
 		20DD4282AC24E139D68AE9BB /* Platform.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9E16CAA967A4259AAD9E049 /* Platform.swift */; };
 		238578843299DD00E97FC3DE /* PhoneSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B16A81B00050C171C9780A4 /* PhoneSession.swift */; };
+		2575BE6F06CFC9987E58F38C /* LetterIndexBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7AFE327ACE60D40FD8D3A6F /* LetterIndexBar.swift */; };
 		270D40CEC91243469FFF74B8 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0D17E3F519CD5FDB07659B /* Models.swift */; };
+		27AC86241DA1FEAA79E72F3B /* LetterIndexBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7AFE327ACE60D40FD8D3A6F /* LetterIndexBar.swift */; };
 		2EAF22EEAF553EE3AA2F845C /* MacScreenshotDirector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 966D07D40C8DD1F1732C408E /* MacScreenshotDirector.swift */; };
 		2EB194C428C2CBEB5CEF5166 /* MaterialDialogs.bundle in Resources */ = {isa = PBXBuildFile; fileRef = 7A69B58A196E929771115034 /* MaterialDialogs.bundle */; };
 		304EE833CC51837736984A79 /* GoogleCastCoreResources.bundle in Resources */ = {isa = PBXBuildFile; fileRef = B46D82784922D612D955FF80 /* GoogleCastCoreResources.bundle */; };
@@ -32,6 +34,7 @@
 		3E4F8CA82157D8DC5F1A97A2 /* SoundBaseComplication.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B624C09E05D2F40E7A2EC08 /* SoundBaseComplication.swift */; };
 		41ED17ED7A485985E56EE897 /* GTMSessionFetcherCore in Frameworks */ = {isa = PBXBuildFile; productRef = CCC78ECDA8CC276AC7E5F769 /* GTMSessionFetcherCore */; };
 		4270FE9BF457311C56F6CE53 /* GoogleCast.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = FDE16CE10816C129754A2932 /* GoogleCast.xcframework */; };
+		431C06CDB811C81630E419B1 /* LetterIndexBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7AFE327ACE60D40FD8D3A6F /* LetterIndexBar.swift */; };
 		441643DA151EE7657B02BADB /* SoundBaseWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = 8F0FF4A8C7112245CCB9229A /* SoundBaseWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		4BBEF326B5E917BFB6EC6CA7 /* DownloadManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5955BD14DA8E515703E9615E /* DownloadManager.swift */; };
 		51664212B4B43505F8D7ED4A /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0D17E3F519CD5FDB07659B /* Models.swift */; };
@@ -152,6 +155,7 @@
 		966D07D40C8DD1F1732C408E /* MacScreenshotDirector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacScreenshotDirector.swift; sourceTree = "<group>"; };
 		A21910DF1518DE9B5D0705B4 /* MacComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacComponents.swift; sourceTree = "<group>"; };
 		A3EC0E5D7697EC97178B4F1A /* SoundBaseMac.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = SoundBaseMac.entitlements; sourceTree = "<group>"; };
+		A7AFE327ACE60D40FD8D3A6F /* LetterIndexBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LetterIndexBar.swift; sourceTree = "<group>"; };
 		A930F5650ED5F9B9720F4E9C /* Support.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Support.swift; sourceTree = "<group>"; };
 		AB7ECAA731EDE5CB18EF281C /* HomeViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeViews.swift; sourceTree = "<group>"; };
 		B46D82784922D612D955FF80 /* GoogleCastCoreResources.bundle */ = {isa = PBXFileReference; lastKnownFileType = wrapper.cfbundle; path = GoogleCastCoreResources.bundle; sourceTree = "<group>"; };
@@ -288,6 +292,7 @@
 		A7AFBB208BEACE3AE1695193 /* Shared */ = {
 			isa = PBXGroup;
 			children = (
+				A7AFE327ACE60D40FD8D3A6F /* LetterIndexBar.swift */,
 				EA57A1EED9388A107CE09249 /* NearbyPlayback.swift */,
 				E9E16CAA967A4259AAD9E049 /* Platform.swift */,
 				49F4BE5881B16F359A73C250 /* Theme.swift */,
@@ -531,6 +536,7 @@
 				E4793CFB7784E49C75860340 /* DetailViews.swift in Sources */,
 				4BBEF326B5E917BFB6EC6CA7 /* DownloadManager.swift in Sources */,
 				7EF73324E8DBB1B0282C4E24 /* HomeViews.swift in Sources */,
+				27AC86241DA1FEAA79E72F3B /* LetterIndexBar.swift in Sources */,
 				35A1DFA8E2D0F823B20A6E82 /* LibraryViews.swift in Sources */,
 				51664212B4B43505F8D7ED4A /* Models.swift in Sources */,
 				01C1B93B274D14A73E90F50D /* NearbyPlayback.swift in Sources */,
@@ -554,6 +560,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				FF721B13BAFC6CE1D841BDE5 /* DownloadManager.swift in Sources */,
+				431C06CDB811C81630E419B1 /* LetterIndexBar.swift in Sources */,
 				270D40CEC91243469FFF74B8 /* Models.swift in Sources */,
 				A40D21FEFE38E092985BA05F /* NearbyPlayback.swift in Sources */,
 				52B6550A067C644A1E52ED70 /* Platform.swift in Sources */,
@@ -580,6 +587,7 @@
 			files = (
 				E5B444E4AEF66622D45935F2 /* AppModel.swift in Sources */,
 				E1B06DEBB1CDE28C8146F249 /* DownloadManager.swift in Sources */,
+				2575BE6F06CFC9987E58F38C /* LetterIndexBar.swift in Sources */,
 				E92595356F01256FF0A216E6 /* MacComponents.swift in Sources */,
 				0E39A2235737DDFCC98C89FB /* MacPanels.swift in Sources */,
 				13954272E1165F932900B2B7 /* MacScreens.swift in Sources */,
@@ -617,14 +625,14 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_FILE = SoundBaseWatchComplication/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 1.0.3;
 				PRODUCT_BUNDLE_IDENTIFIER = com.werket.soundbase.watchkitapp.nowplayingwidget;
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
@@ -707,7 +715,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 4;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = 225KXPVW4C;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -727,7 +735,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.0.3;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -745,9 +753,9 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_FILE = SoundBaseWatch/Info.plist;
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 1.0.3;
 				PRODUCT_BUNDLE_IDENTIFIER = com.werket.soundbase.watchkitapp;
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
@@ -763,7 +771,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = NO;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 1;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"\"Vendor\"",
@@ -773,7 +781,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 1.0.3;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",
@@ -789,14 +797,14 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_FILE = SoundBaseWatchComplication/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 1.0.3;
 				PRODUCT_BUNDLE_IDENTIFIER = com.werket.soundbase.watchkitapp.nowplayingwidget;
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
@@ -809,9 +817,9 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_FILE = SoundBaseWatch/Info.plist;
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 1.0.3;
 				PRODUCT_BUNDLE_IDENTIFIER = com.werket.soundbase.watchkitapp;
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
@@ -827,7 +835,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = NO;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 1;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"\"Vendor\"",
@@ -837,7 +845,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 1.0.3;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",
@@ -884,7 +892,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 4;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 225KXPVW4C;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -898,7 +906,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.0.3;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
