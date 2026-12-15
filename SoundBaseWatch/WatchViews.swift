@@ -51,10 +51,10 @@ struct WatchRootView: View {
                         NavigationLink { ArtistsWatchView() } label: { Label("Artists", systemImage: "music.mic") }
                         NavigationLink { AlbumsWatchView() } label: { Label("Albums", systemImage: "square.stack.fill") }
                         NavigationLink {
-                            RemoteSongList(title: "Favourites") { client in (try? await client.starred().song) ?? [] }
+                            RemoteSongList(title: "Favourites") { client in try await client.starred().song ?? [] }
                         } label: { Label("Favourites", systemImage: "star.fill") }
                         NavigationLink {
-                            RemoteSongList(title: "Discovery Mix") { client in (try? await client.randomSongs(size: 40)) ?? [] }
+                            RemoteSongList(title: "Discovery Mix") { client in try await client.randomSongs(size: 40) }
                         } label: { Label("Discovery Mix", systemImage: "sparkles") }
                     }
                 }
@@ -75,7 +75,7 @@ struct WatchRootView: View {
                 case .playlists: PlaylistsWatchView()
                 case .albums: AlbumsWatchView()
                 case .album(let id, let name):
-                    RemoteSongList(title: name, albumID: id) { client in (try? await client.album(id)?.song) ?? [] }
+                    RemoteSongList(title: name, albumID: id) { client in try await client.album(id)?.song ?? [] }
                 }
             }
         }
@@ -461,47 +461,155 @@ private struct DownloadedSongsView: View {
     }
 }
 
-struct PlaylistsWatchView: View {
-    @Environment(WatchStore.self) private var store
-    @State private var playlists: [Playlist] = []
+/// Shown when a server request fails, so an empty screen is never mistaken for an empty library.
+private struct LoadFailedRow: View {
+    let retry: () -> Void
 
     var body: some View {
-        List(playlists) { playlist in
-            NavigationLink {
-                RemoteSongList(title: playlist.name, playlistID: playlist.id) { client in (try? await client.playlist(playlist.id)?.entry) ?? [] }
-            } label: {
-                VStack(alignment: .leading) {
-                    Text(playlist.name)
-                    Text("\(playlist.songCount ?? 0) songs").font(.caption2).foregroundStyle(.secondary)
-                }
-            }
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Couldn’t load", systemImage: "wifi.exclamationmark").font(.footnote)
+            Text("Check your connection and server.").font(.caption2).foregroundStyle(.secondary)
+            Button("Try Again", action: retry)
         }
-        .overlay { if playlists.isEmpty { ProgressView() } }
-        .navigationTitle("Playlists")
-        .task { if let client = store.client { playlists = (try? await client.playlists()) ?? [] } }
+        .listRowBackground(Color.clear)
     }
 }
 
-struct AlbumsWatchView: View {
+struct PlaylistsWatchView: View {
     @Environment(WatchStore.self) private var store
-    @State private var albums: [Album] = []
+    @State private var playlists: [Playlist]?
+    @State private var failed = false
+    @State private var query = ""
+
+    private var shown: [Playlist] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (playlists ?? []).filter { q.isEmpty || $0.name.localizedCaseInsensitiveContains(q) }
+    }
 
     var body: some View {
-        List(albums) { album in
-            NavigationLink {
-                RemoteSongList(title: album.name, albumID: album.id) { client in (try? await client.album(album.id)?.song) ?? [] }
-            } label: { AlbumWatchRow(album: album) }
-        }
-        .overlay { if albums.isEmpty { ProgressView() } }
-        .navigationTitle("Albums")
-        .task {
-            guard let client = store.client else { return }
-            async let recent = try? client.albumList("recent", size: 25)
-            async let newest = try? client.albumList("newest", size: 25)
-            albums = ((await recent ?? []) + (await newest ?? [])).reduce(into: [Album]()) { acc, a in
-                if !acc.contains(where: { $0.id == a.id }) { acc.append(a) }
+        List {
+            if failed {
+                LoadFailedRow { Task { await load() } }
+            } else if playlists == nil {
+                ProgressView()
+            } else if shown.isEmpty {
+                Text(query.isEmpty ? "No playlists yet" : "No results").font(.footnote).foregroundStyle(.secondary)
+            }
+            ForEach(shown) { playlist in
+                NavigationLink {
+                    RemoteSongList(title: playlist.name, playlistID: playlist.id) { client in try await client.playlist(playlist.id)?.entry ?? [] }
+                } label: {
+                    VStack(alignment: .leading) {
+                        Text(playlist.name).lineLimit(2)
+                        Text("\(playlist.songCount ?? 0) songs").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
             }
         }
+        .searchable(text: $query, prompt: "Playlists")
+        .navigationTitle("Playlists")
+        .task { if playlists == nil { await load() } }
+    }
+
+    private func load() async {
+        guard let client = store.client else { failed = true; return }
+        failed = false
+        do { playlists = try await client.playlists() } catch { if !Task.isCancelled { failed = true } }
+    }
+}
+
+/// The whole album library, loaded in pages, sorted by album or artist, with an A–Z jump.
+struct AlbumsWatchView: View {
+    @Environment(WatchStore.self) private var store
+    enum Sort: String { case name = "alphabeticalByName", artist = "alphabeticalByArtist" }
+    @State private var sort = Sort.name
+    @State private var albums: [Album] = []
+    @State private var loading = true
+    @State private var failed = false
+    @State private var query = ""
+    @State private var showingJump = false
+
+    private func letter(for album: Album) -> String {
+        let key = (sort == .artist ? album.artist ?? album.name : album.name)
+            .trimmingCharacters(in: .whitespaces)
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            .uppercased()
+        guard let first = key.first, first.isLetter else { return "#" }
+        return String(first)
+    }
+
+    private var sections: [(name: String, albums: [Album])] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered = albums.filter {
+            q.isEmpty || $0.name.localizedCaseInsensitiveContains(q) || ($0.artist ?? "").localizedCaseInsensitiveContains(q)
+        }
+        let grouped = Dictionary(grouping: filtered, by: letter(for:))
+        return grouped.keys.sorted { $0 == "#" ? true : $1 == "#" ? false : $0 < $1 }.map { ($0, grouped[$0] ?? []) }
+    }
+
+    var body: some View {
+        let sections = sections
+        ScrollViewReader { proxy in
+            List {
+                if query.isEmpty {
+                    Picker("Sort by", selection: $sort) {
+                        Text("Album").tag(Sort.name)
+                        Text("Artist").tag(Sort.artist)
+                    }
+                }
+                if failed && albums.isEmpty {
+                    LoadFailedRow { Task { await load() } }
+                }
+                ForEach(sections, id: \.name) { section in
+                    Section(section.name) {
+                        ForEach(section.albums) { album in
+                            NavigationLink {
+                                RemoteSongList(title: album.name, albumID: album.id) { client in try await client.album(album.id)?.song ?? [] }
+                            } label: { AlbumWatchRow(album: album) }
+                        }
+                    }
+                    .id(section.name)
+                }
+                if loading && !failed { ProgressView() }
+                else if albums.isEmpty && !failed { Text("No albums").font(.footnote).foregroundStyle(.secondary) }
+                else if !query.isEmpty && sections.isEmpty { Text("No results").font(.footnote).foregroundStyle(.secondary) }
+            }
+            .toolbar {
+                if query.isEmpty && sections.count > 1 {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { showingJump = true } label: { Text("A–Z").font(.caption2.bold()).foregroundStyle(.white) }
+                            .accessibilityLabel("Jump to letter")
+                    }
+                }
+            }
+            .sheet(isPresented: $showingJump) {
+                LetterJumpView(letters: sections.map(\.name)) { letter in
+                    showingJump = false
+                    withAnimation { proxy.scrollTo(letter, anchor: .top) }
+                }
+            }
+        }
+        .searchable(text: $query, prompt: "Albums")
+        .navigationTitle("Albums")
+        .task(id: sort) { await load() }
+    }
+
+    /// Pages of 500 (the server maximum) appear as they arrive, so big libraries start showing at once.
+    private func load() async {
+        guard let client = store.client else { failed = true; loading = false; return }
+        failed = false
+        loading = true
+        albums = []
+        var offset = 0
+        do {
+            while true {
+                let page = try await client.albumList(sort.rawValue, size: 500, offset: offset)
+                albums += page
+                if page.count < 500 { break }
+                offset += 500
+            }
+        } catch { if !Task.isCancelled { failed = true } }
+        loading = false
     }
 }
 
@@ -511,6 +619,7 @@ struct AlbumsWatchView: View {
 struct ArtistsWatchView: View {
     @Environment(WatchStore.self) private var store
     @State private var index: [ArtistIndexEntry]?
+    @State private var failed = false
     @State private var query = ""
     @State private var showingJump = false
 
@@ -527,6 +636,7 @@ struct ArtistsWatchView: View {
     var body: some View {
         ScrollViewReader { proxy in
             List {
+                if failed { LoadFailedRow { Task { await load() } } }
                 ForEach(sections, id: \.name) { section in
                     Section(section.name) {
                         ForEach(section.artists) { artist in
@@ -537,8 +647,8 @@ struct ArtistsWatchView: View {
                 }
             }
             .overlay {
-                if index == nil { ProgressView() }
-                else if sections.isEmpty {
+                if index == nil && !failed { ProgressView() }
+                else if sections.isEmpty && !failed {
                     Text(query.isEmpty ? "No artists" : "No results").font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -559,10 +669,13 @@ struct ArtistsWatchView: View {
         }
         .searchable(text: $query, prompt: "Artists")
         .navigationTitle("Artists")
-        .task {
-            guard index == nil, let client = store.client else { return }
-            index = (try? await client.artists()) ?? []
-        }
+        .task { if index == nil { await load() } }
+    }
+
+    private func load() async {
+        guard let client = store.client else { failed = true; return }
+        failed = false
+        do { index = try await client.artists() } catch { if !Task.isCancelled { failed = true } }
     }
 }
 
@@ -639,13 +752,16 @@ struct ArtistWatchView: View {
     let artist: Artist
     @Environment(WatchStore.self) private var store
     @State private var albums: [Album]?
+    @State private var failed = false
 
     var body: some View {
         List {
             NavigationLink {
-                RemoteSongList(title: artist.name) { client in (try? await client.topSongs(artist: artist.name, count: 30)) ?? [] }
+                RemoteSongList(title: artist.name) { client in try await client.topSongs(artist: artist.name, count: 30) }
             } label: { Label("Top Songs", systemImage: "star.fill") }
-            if let albums {
+            if failed {
+                LoadFailedRow { Task { await load() } }
+            } else if let albums {
                 if albums.isEmpty { Text("No albums").foregroundStyle(.secondary) }
                 ForEach(albums) { album in
                     NavigationLink { AlbumSongsWatchView(album: album) } label: { AlbumWatchRow(album: album, showArtist: false) }
@@ -655,18 +771,22 @@ struct ArtistWatchView: View {
             }
         }
         .navigationTitle(artist.name)
-        .task {
-            guard albums == nil, let client = store.client else { return }
-            albums = ((try? await client.artist(artist.id))?.album ?? [])
-                .sorted { ($0.year ?? 0) > ($1.year ?? 0) }
-        }
+        .task { if albums == nil { await load() } }
+    }
+
+    private func load() async {
+        guard let client = store.client else { failed = true; return }
+        failed = false
+        do {
+            albums = (try await client.artist(artist.id)?.album ?? []).sorted { ($0.year ?? 0) > ($1.year ?? 0) }
+        } catch { if !Task.isCancelled { failed = true } }
     }
 }
 
 private struct AlbumSongsWatchView: View {
     let album: Album
     var body: some View {
-        RemoteSongList(title: album.name, albumID: album.id) { client in (try? await client.album(album.id)?.song) ?? [] }
+        RemoteSongList(title: album.name, albumID: album.id) { client in try await client.album(album.id)?.song ?? [] }
     }
 }
 
@@ -763,15 +883,18 @@ struct RemoteSongList: View {
     let title: String
     var playlistID: String? = nil
     var albumID: String? = nil
-    let load: (SubsonicClient) async -> [Song]
+    let load: (SubsonicClient) async throws -> [Song]
     @Environment(WatchStore.self) private var store
     @Environment(WatchSession.self) private var session
     @State private var songs: [Song]?
+    @State private var failed = false
     @State private var showingDevices = false
 
     var body: some View {
         List {
-            if let songs {
+            if failed {
+                LoadFailedRow { Task { await reload() } }
+            } else if let songs {
                 if songs.isEmpty { Text("No songs").foregroundStyle(.secondary) }
                 else {
                     PlayButtons(songs: songs)
@@ -794,10 +917,13 @@ struct RemoteSongList: View {
         } message: {
             Text(session.commandError ?? "")
         }
-        .task {
-            guard songs == nil, let client = store.client else { return }
-            songs = await load(client)
-        }
+        .task { if songs == nil { await reload() } }
+    }
+
+    private func reload() async {
+        guard let client = store.client else { failed = true; return }
+        failed = false
+        do { songs = try await load(client) } catch { if !Task.isCancelled { failed = true } }
     }
 
     @ViewBuilder
