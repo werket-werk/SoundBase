@@ -261,6 +261,8 @@ struct ArtistsListView: View {
                 }
             } else if !loaded && index.isEmpty {
                 ProgressView()
+            } else if loaded && index.isEmpty {
+                ContentUnavailableView("No Artists", systemImage: "music.mic")
             }
         }
         .task(id: model.libraryRevision) { await load() }

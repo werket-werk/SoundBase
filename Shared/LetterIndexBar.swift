@@ -38,8 +38,12 @@ struct LetterIndexBar: View {
         .accessibilityLabel("Section index")
         .accessibilityAdjustableAction { direction in
             guard !letters.isEmpty else { return }
-            let current = letters.firstIndex(of: active ?? "") ?? 0
-            let next = direction == .increment ? min(current + 1, letters.count - 1) : max(current - 1, 0)
+            let next: Int
+            if let current = active.flatMap({ letters.firstIndex(of: $0) }) {
+                next = direction == .increment ? min(current + 1, letters.count - 1) : max(current - 1, 0)
+            } else {
+                next = 0
+            }
             active = letters[next]
             onSelect(letters[next])
         }

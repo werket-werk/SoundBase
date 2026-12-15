@@ -375,7 +375,7 @@ extension AppModel {
         case .toggleShuffle: player.toggleShuffle()
         case .cycleRepeat: player.cycleRepeat()
         case .seek:
-            if let position, position.isFinite, position >= 0 { player.seek(to: position) }
+            if let position, position.isFinite, position >= 0 { player.seek(to: min(position, max(player.duration, 0))) }
         default: break
         }
     }

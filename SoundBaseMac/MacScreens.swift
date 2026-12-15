@@ -441,6 +441,8 @@ struct MacArtistsView: View {
                 }
             } else if !loaded && index.isEmpty {
                 ProgressView()
+            } else if loaded && index.isEmpty {
+                ContentUnavailableView("No Artists", systemImage: "music.mic")
             }
         }
         .navigationTitle("Artists")
@@ -613,13 +615,6 @@ struct MacLovedView: View {
     var body: some View {
         let songs = starred?.song ?? []
         VStack(alignment: .leading, spacing: 0) {
-            if failed && starred == nil {
-                ContentUnavailableView {
-                    Label("Couldn\u{2019}t Load Favourites", systemImage: "exclamationmark.circle")
-                } actions: {
-                    Button("Retry") { Task { await load() } }
-                }
-            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     MacArtistShelf(title: "Artists", artists: starred?.artist ?? [])
@@ -637,6 +632,16 @@ struct MacLovedView: View {
             MacSongTable(songs: songs)
         }
         .navigationTitle("Favourites")
+        .overlay {
+            if failed && starred == nil {
+                ContentUnavailableView {
+                    Label("Couldn\u{2019}t Load Favourites", systemImage: "exclamationmark.circle")
+                } actions: {
+                    Button("Retry") { Task { await load() } }
+                }
+                .background(.background)
+            }
+        }
         .task { await load() }
     }
 

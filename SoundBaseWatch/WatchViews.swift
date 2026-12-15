@@ -220,6 +220,7 @@ struct WatchNowPlayingView: View {
                         .accessibilityLabel("Repeat")
                         .accessibilityValue(repeatMode == "off" ? "Off" : repeatMode == "all" ? "All" : "One")
                     }
+                    .disabled(!controlsEnabled)
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
                 }
