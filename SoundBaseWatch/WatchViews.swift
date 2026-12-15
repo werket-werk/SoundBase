@@ -481,6 +481,7 @@ struct ArtistsWatchView: View {
     @Environment(WatchStore.self) private var store
     @State private var index: [ArtistIndexEntry]?
     @State private var query = ""
+    @State private var showingJump = false
 
     private var sections: [(name: String, artists: [Artist])] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -490,20 +491,39 @@ struct ArtistsWatchView: View {
         }
     }
 
+    private var canJump: Bool { query.isEmpty && sections.count > 1 }
+
     var body: some View {
-        List {
-            ForEach(sections, id: \.name) { section in
-                Section(section.name) {
-                    ForEach(section.artists) { artist in
-                        NavigationLink { ArtistWatchView(artist: artist) } label: { ArtistWatchRow(artist: artist) }
+        ScrollViewReader { proxy in
+            List {
+                ForEach(sections, id: \.name) { section in
+                    Section(section.name) {
+                        ForEach(section.artists) { artist in
+                            NavigationLink { ArtistWatchView(artist: artist) } label: { ArtistWatchRow(artist: artist) }
+                        }
+                    }
+                    .id(section.name)
+                }
+            }
+            .overlay {
+                if index == nil { ProgressView() }
+                else if sections.isEmpty {
+                    Text(query.isEmpty ? "No artists" : "No results").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .toolbar {
+                if canJump {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { showingJump = true } label: { Text("A–Z").font(.caption2.bold()).foregroundStyle(.white) }
+                            .accessibilityLabel("Jump to letter")
                     }
                 }
             }
-        }
-        .overlay {
-            if index == nil { ProgressView() }
-            else if sections.isEmpty {
-                Text(query.isEmpty ? "No artists" : "No results").font(.footnote).foregroundStyle(.secondary)
+            .sheet(isPresented: $showingJump) {
+                LetterJumpView(letters: sections.map(\.name)) { letter in
+                    showingJump = false
+                    withAnimation { proxy.scrollTo(letter, anchor: .top) }
+                }
             }
         }
         .searchable(text: $query, prompt: "Artists")
@@ -512,6 +532,58 @@ struct ArtistsWatchView: View {
             guard index == nil, let client = store.client else { return }
             index = (try? await client.artists()) ?? []
         }
+    }
+}
+
+/// Step through letters with the Digital Crown (one letter per click) or a vertical swipe,
+/// then tap the big letter to jump the list there. Deliberately not scrollable, so the crown
+/// belongs to this view alone.
+private struct LetterJumpView: View {
+    let letters: [String]
+    let onPick: (String) -> Void
+    @State private var position = 0.0
+    @State private var dragStart: Double?
+
+    private var selected: Int { min(max(Int(position.rounded()), 0), letters.count - 1) }
+    private var maxPosition: Double { Double(max(letters.count - 1, 0)) }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Text(letters[selected])
+                .font(.system(size: 72, weight: .bold, design: .rounded))
+                .foregroundStyle(.white)
+                .minimumScaleFactor(0.5)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.tint, in: RoundedRectangle(cornerRadius: 24))
+                .contentShape(RoundedRectangle(cornerRadius: 24))
+                .onTapGesture { onPick(letters[selected]) }
+                .accessibilityElement()
+                .accessibilityLabel("Jump to \(letters[selected])")
+                .accessibilityValue("\(selected + 1) of \(letters.count)")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAdjustableAction { direction in
+                    switch direction {
+                    case .increment: position = min(position.rounded() + 1, maxPosition)
+                    case .decrement: position = max(position.rounded() - 1, 0)
+                    @unknown default: break
+                    }
+                }
+            Text("Turn the Digital Crown or swipe, then tap")
+                .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 10)
+                .onChanged { value in
+                    let start = dragStart ?? position
+                    dragStart = start
+                    position = min(max(start - value.translation.height / 24, 0), maxPosition)
+                }
+                .onEnded { _ in dragStart = nil }
+        )
+        .focusable()
+        .digitalCrownRotation($position, from: 0, through: maxPosition, by: 1,
+                              sensitivity: .high, isContinuous: false, isHapticFeedbackEnabled: true)
     }
 }
 
