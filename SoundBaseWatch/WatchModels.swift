@@ -25,6 +25,7 @@ final class WatchStore {
         }
         player.urlProvider = { [weak self] song in self?.playbackURL(for: song) }
         player.artworkProvider = { [weak self] song in await self?.artwork(for: song) }
+        player.loadArtworkForCurrent()
     }
 
     func setCredentials(_ data: Data) {
@@ -77,7 +78,13 @@ final class WatchPlayer {
     private(set) var isPlaying = false
     private(set) var error: String?
     var current: Song? { queue.indices.contains(index) ? queue[index] : nil }
-    var elapsed: Double { av.currentTime().seconds.isFinite ? max(0, av.currentTime().seconds) : 0 }
+    var elapsed: Double {
+        if av.currentItem == nil { return resumePosition }
+        return av.currentTime().seconds.isFinite ? max(0, av.currentTime().seconds) : 0
+    }
+    /// Where the current output is going (for example AirPods), or nil when none is chosen yet.
+    private(set) var outputName: String?
+    private(set) var outputIcon = "speaker.slash"
     var currentArtwork: UIImage? { artwork?.id == current?.id ? artwork?.image : nil }
     var transferSnapshot: PlaybackTransfer? {
         guard current != nil else { return nil }
@@ -87,6 +94,7 @@ final class WatchPlayer {
     @ObservationIgnored var urlProvider: ((Song) -> URL?)?
     @ObservationIgnored var artworkProvider: ((Song) async -> UIImage?)?
     private var artwork: (id: String, image: UIImage)?
+    @ObservationIgnored private var resumePosition = 0.0
     @ObservationIgnored private let av = AVQueuePlayer()
     @ObservationIgnored private var kvo: NSKeyValueObservation?
     @ObservationIgnored private var itemObservation: NSKeyValueObservation?
@@ -105,6 +113,69 @@ final class WatchPlayer {
         center.togglePlayPauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.toggle() }; return .success }
         center.nextTrackCommand.addTarget { [weak self] _ in Task { @MainActor in self?.next() }; return .success }
         center.previousTrackCommand.addTarget { [weak self] _ in Task { @MainActor in self?.previous() }; return .success }
+        NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshOutput() }
+        }
+        refreshOutput()
+        restore()
+    }
+
+    // MARK: Audio output
+
+    func refreshOutput() {
+        guard let port = AVAudioSession.sharedInstance().currentRoute.outputs.first else {
+            outputName = nil
+            outputIcon = "speaker.slash"
+            return
+        }
+        outputName = port.portName
+        switch port.portType {
+        case .bluetoothA2DP, .bluetoothLE, .bluetoothHFP:
+            outputIcon = port.portName.localizedCaseInsensitiveContains("airpods") ? "airpods" : "headphones"
+        default:
+            outputIcon = "speaker.wave.2.fill"
+        }
+    }
+
+    // MARK: Saved queue (so reopening the app shows what you were listening to on the Watch)
+
+    private struct SavedState: Codable {
+        var queue: [Song]
+        var index: Int
+        var position: Double
+    }
+
+    private static var stateURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        return base.appendingPathComponent("watch-player-state.json")
+    }
+
+    func persist() {
+        guard current != nil else { return }
+        let state = SavedState(queue: queue, index: index, position: elapsed)
+        if let data = try? JSONEncoder().encode(state) { try? data.write(to: Self.stateURL, options: .atomic) }
+    }
+
+    private func restore() {
+        guard let data = try? Data(contentsOf: Self.stateURL),
+              let state = try? JSONDecoder().decode(SavedState.self, from: data),
+              state.queue.indices.contains(state.index) else { return }
+        queue = state.queue
+        index = state.index
+        resumePosition = max(0, state.position)
+        updateNowPlaying()
+    }
+
+    /// Call once the artwork provider exists, so a restored track shows its cover.
+    func loadArtworkForCurrent() {
+        guard let song = current else { return }
+        let id = song.id
+        Task {
+            guard let image = await artworkProvider?(song), current?.id == id else { return }
+            artwork = (id, image)
+            updateNowPlaying()
+        }
     }
 
     func prepare(_ transfer: PlaybackTransfer) async -> URL? {
@@ -133,7 +204,8 @@ final class WatchPlayer {
                 error = "Choose an audio output to play on Apple Watch."
                 return
             }
-            if av.currentItem == nil { start() } else { av.play() }
+            if av.currentItem == nil { start(position: resumePosition) } else { av.play() }
+            refreshOutput()
         }
     }
 
@@ -142,6 +214,8 @@ final class WatchPlayer {
         av.removeAllItems()
         queue = []
         index = 0
+        resumePosition = 0
+        try? FileManager.default.removeItem(at: Self.stateURL)
         updateNowPlaying()
     }
 
@@ -173,6 +247,7 @@ final class WatchPlayer {
 
     private func start(url preparedURL: URL? = nil, position: Double = 0, playing: Bool = true) {
         error = nil
+        resumePosition = 0
         av.removeAllItems()
         guard let song = current, let url = preparedURL ?? urlProvider?(song) else {
             error = "This track is unavailable on Apple Watch."
@@ -193,17 +268,14 @@ final class WatchPlayer {
         }
         if playing { av.play() }
         syncStatus()
-        let id = song.id
-        Task {
-            guard let image = await artworkProvider?(song), current?.id == id else { return }
-            artwork = (id, image)
-            updateNowPlaying()
-        }
+        loadArtworkForCurrent()
+        persist()
     }
 
     private func syncStatus() {
         isPlaying = av.timeControlStatus != .paused
         updateNowPlaying()
+        persist()
     }
 
     private func updateNowPlaying() {
@@ -247,6 +319,8 @@ final class WatchSession: NSObject, WCSessionDelegate {
     private(set) var commandError: String?
     private(set) var localLoved = false
     private var selection: PlaybackDevice?
+    /// True until the iPhone has told us its live state this launch (the first message is a replay).
+    private var awaitingLiveState = true
     var accent = AccentTheme.from(UserDefaults.standard.string(forKey: AccentTheme.storageKey))
 
     @ObservationIgnored weak var store: WatchStore?
@@ -437,7 +511,9 @@ final class WatchSession: NSObject, WCSessionDelegate {
         }
     }
 
-    func apply(_ ctx: [String: Any]) {
+    /// `replay` is the last context iPhone sent, delivered again at launch. It can be old, so it may
+    /// update what we show but must never stop or replace playback that is on the Watch.
+    func apply(_ ctx: [String: Any], replay: Bool = false) {
         let incoming = ctx[WatchKey.timestamp] as? Double ?? Date().timeIntervalSince1970
         guard incoming >= timestamp else { return }
         if let creds = ctx[WatchKey.credentials] as? Data { store?.setCredentials(creds) }
@@ -459,10 +535,12 @@ final class WatchSession: NSObject, WCSessionDelegate {
         if let devices = ctx[WatchKey.devices] as? [String] {
             remoteDevices = devices.compactMap(PlaybackDevice.init(rawValue:))
         }
-        if isPlaying, !switching, !previouslyPlaying || priorDevice != reportedDevice {
-            if let player = store?.player, player.current != nil { player.clear() }
+        if !replay, isPlaying, !switching, !previouslyPlaying || priorDevice != reportedDevice || awaitingLiveState {
+            // Stop Watch audio that is actually playing; keep a paused, saved queue for later.
+            if let player = store?.player, player.isPlaying { player.clear() }
             selection = reportedDevice
         }
+        if !replay { awaitingLiveState = false }
         loved = ctx[WatchKey.loved] as? Bool ?? false
         upNext = ctx[WatchKey.upNext] as? [String] ?? []
         artwork = (ctx[WatchKey.artwork] as? Data).flatMap(UIImage.init(data:))
@@ -473,7 +551,7 @@ final class WatchSession: NSObject, WCSessionDelegate {
         let reachable = session.isReachable
         Task { @MainActor in
             self.reachable = reachable
-            self.apply(ctx)
+            self.apply(ctx, replay: true)
             if reachable { self.send(.requestState) }
         }
     }

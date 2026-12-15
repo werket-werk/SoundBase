@@ -29,6 +29,7 @@ struct SoundBaseWatchApp: App {
 struct WatchRootView: View {
     @Environment(WatchStore.self) private var store
     @Environment(WatchSession.self) private var session
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         @Bindable var store = store
@@ -64,6 +65,9 @@ struct WatchRootView: View {
                 }
             }
             .navigationTitle("SoundBase")
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { store.player.persist() }
+            }
             .navigationDestination(for: WatchRoute.self) { route in
                 switch route {
                 case .nowPlaying: WatchNowPlayingView()
@@ -105,14 +109,14 @@ struct WatchNowPlayingView: View {
 
     var body: some View {
         TabView(selection: $page) {
-            ScrollView {
-                VStack(spacing: 5) {
+            GeometryReader { geo in
+                VStack(spacing: 4) {
                     WatchDeviceButton(showing: $showingDevices)
                         .buttonStyle(.plain)
                         .font(.caption2)
 
                     artwork
-                        .frame(width: 74, height: 74)
+                        .frame(width: artworkSize(for: geo.size.height), height: artworkSize(for: geo.size.height))
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                         .frame(maxWidth: .infinity)
                         .overlay(alignment: .leading) {
@@ -168,6 +172,7 @@ struct WatchNowPlayingView: View {
                     }
                 }
                 .padding(.horizontal, 4)
+                .frame(width: geo.size.width, height: geo.size.height)
             }
             .containerBackground(session.accent.color.gradient.opacity(0.38), for: .tabView)
             .tag(Page.playback)
@@ -189,6 +194,12 @@ struct WatchNowPlayingView: View {
         .task(id: player.current?.id) { await session.refreshLocalFavourite() }
     }
 
+    /// Everything on the Playback page must fit without scrolling, otherwise the Digital Crown
+    /// scrolls the page instead of changing the volume. Artwork takes whatever height is left.
+    private func artworkSize(for height: CGFloat) -> CGFloat {
+        max(44, min(74, height - 150))
+    }
+
     private var artwork: some View {
         Group {
             if let image = local ? player.currentArtwork : session.artwork {
@@ -206,7 +217,7 @@ struct WatchNowPlayingView: View {
         Button { session.control(command) } label: {
             Image(systemName: icon)
                 .font(command == .togglePlay ? .title2 : .body)
-                .frame(maxWidth: .infinity, minHeight: 44)
+                .frame(maxWidth: .infinity, minHeight: 38)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -245,30 +256,50 @@ private struct CrownVolumeControl: WKInterfaceObjectRepresentable {
 
 private struct WatchDeviceButton: View {
     @Environment(WatchSession.self) private var session
+    @Environment(WatchPlayer.self) private var player
     @Binding var showing: Bool
+    @State private var showingOutput = false
+
+    private var local: Bool { session.device == .watch }
+    private var title: String { local ? (player.outputName ?? "Choose Output") : session.device.name }
+    private var icon: String { local ? player.outputIcon : session.device.icon }
 
     var body: some View {
         Button { showing = true } label: {
             HStack(spacing: 5) {
-                Label(session.device.name, systemImage: session.device.icon)
+                Label(title, systemImage: icon).lineLimit(1)
                 Image(systemName: "chevron.down").font(.caption2)
             }
         }
-        .accessibilityLabel("Playing on \(session.device.name). Change device")
+        .accessibilityLabel(local ? "Playing on Apple Watch through \(player.outputName ?? "no output"). Change device or output"
+                                  : "Playing on \(session.device.name). Change device")
         .disabled(session.switching)
         .sheet(isPresented: $showing) {
             NavigationStack {
-                List(session.availableDevices) { device in
-                    Button {
-                        showing = false
-                        Task { await session.select(device) }
-                    } label: {
-                        Label(device.name, systemImage: device == session.device ? "checkmark" : device.icon)
+                List {
+                    Section("Play on") {
+                        ForEach(session.availableDevices) { device in
+                            Button {
+                                showing = false
+                                Task { await session.select(device) }
+                            } label: {
+                                Label(device.name, systemImage: device == session.device ? "checkmark" : device.icon)
+                            }
+                        }
+                    }
+                    if local {
+                        Section("Apple Watch audio") {
+                            Button { showingOutput = true } label: {
+                                Label(player.outputName ?? "Choose AirPods or speaker", systemImage: player.outputIcon)
+                            }
+                        }
                     }
                 }
                 .navigationTitle("Play on")
+                .sheet(isPresented: $showingOutput) { NowPlayingView() }
             }
         }
+        .onAppear { player.refreshOutput() }
     }
 }
 
