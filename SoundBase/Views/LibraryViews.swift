@@ -185,6 +185,8 @@ struct ArtistsListView: View {
     @Environment(AppModel.self) private var model
     @State private var index: [ArtistIndexEntry] = []
     @State private var filter = ""
+    @State private var failed = false
+    @State private var loaded = false
 
     @AppStorage("library.artists.layout") private var layout = LibraryLayout.list
 
@@ -198,49 +200,82 @@ struct ArtistsListView: View {
     }
 
     var body: some View {
-        Group {
-            if layout == .grid {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 110, maximum: 170), spacing: 14, alignment: .top)], spacing: 18) {
-                        ForEach(filteredIndex.flatMap { $0.artist ?? [] }) { artist in
-                            GeometryReader { geometry in
-                                ArtistCard(artist: artist, width: geometry.size.width)
-                            }
-                            .aspectRatio(0.78, contentMode: .fit)
-                        }
-                    }
-                    .padding()
-                }
-            } else {
-                List {
-                    ForEach(filteredIndex, id: \.name) { section in
-                        Section(section.name) {
-                            ForEach(section.artist ?? []) { artist in
-                                NavigationLink(value: Route.artist(artist.id)) {
-                                    HStack(spacing: 12) {
-                                        Artwork(id: artist.artworkID, size: 120, circle: true)
-                                            .frame(width: 48, height: 48)
-                                        Text(artist.name)
+        ScrollViewReader { proxy in
+            Group {
+                if layout == .grid {
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 110, maximum: 170), spacing: 14, alignment: .top)], spacing: 18) {
+                            ForEach(filteredIndex, id: \.name) { section in
+                                ForEach(Array((section.artist ?? []).enumerated()), id: \.element.id) { offset, artist in
+                                    GeometryReader { geometry in
+                                        ArtistCard(artist: artist, width: geometry.size.width)
                                     }
+                                    .aspectRatio(0.78, contentMode: .fit)
+                                    .id(offset == 0 ? section.name : artist.id)
                                 }
                             }
                         }
+                        .padding()
+                        .padding(.trailing, 14)
+                    }
+                } else {
+                    List {
+                        ForEach(filteredIndex, id: \.name) { section in
+                            Section(section.name) {
+                                ForEach(section.artist ?? []) { artist in
+                                    NavigationLink(value: Route.artist(artist.id)) {
+                                        HStack(spacing: 12) {
+                                            Artwork(id: artist.artworkID, size: 120, circle: true)
+                                                .frame(width: 48, height: 48)
+                                            Text(artist.name)
+                                        }
+                                    }
+                                }
+                            }
+                            .id(section.name)
+                        }
+                    }
+                    .listStyle(.plain)
+                    .contentMargins(.trailing, 14, for: .scrollContent)
+                }
+            }
+            .overlay(alignment: .trailing) {
+                if filter.isEmpty, filteredIndex.count > 6 {
+                    LetterIndexBar(letters: filteredIndex.map(\.name)) { letter in
+                        proxy.scrollTo(letter, anchor: .top)
                     }
                 }
-                .listStyle(.plain)
             }
         }
         .searchable(text: $filter, placement: .navigationBarDrawer, prompt: "Find in Artists")
         .navigationTitle("Artists")
         .toolbar { LibraryLayoutMenu(layout: $layout) }
-        .overlay { if index.isEmpty { ProgressView() } }
-        .task(id: model.libraryRevision) {
-            if let updated = try? await model.client?.artists(), !Task.isCancelled { index = updated }
+        .overlay {
+            if failed && index.isEmpty {
+                ContentUnavailableView {
+                    Label("Couldn\u{2019}t Load Artists", systemImage: "exclamationmark.circle")
+                } description: {
+                    Text("Check your connection and server.")
+                } actions: {
+                    Button("Retry") { Task { await load() } }
+                }
+            } else if !loaded && index.isEmpty {
+                ProgressView()
+            }
+        }
+        .task(id: model.libraryRevision) { await load() }
+    }
+
+    private func load() async {
+        failed = false
+        do {
+            let updated = try await model.client?.artists() ?? []
+            if !Task.isCancelled { index = updated; loaded = true }
+        } catch {
+            if !Task.isCancelled { failed = true }
         }
     }
 }
-
-// MARK: - Songs
 
 struct SongsListView: View {
     @Environment(AppModel.self) private var model
@@ -278,6 +313,7 @@ struct SongsListView: View {
 struct GenresView: View {
     @Environment(AppModel.self) private var model
     @State private var genres: [Genre] = []
+    @State private var failed = false
 
     var body: some View {
         List(genres) { genre in
@@ -291,7 +327,23 @@ struct GenresView: View {
         }
         .listStyle(.plain)
         .navigationTitle("Genres")
-        .task { if genres.isEmpty { genres = (try? await model.client?.genres()) ?? [] } }
+        .overlay {
+            if failed && genres.isEmpty {
+                ContentUnavailableView {
+                    Label("Couldn\u{2019}t Load Genres", systemImage: "exclamationmark.circle")
+                } actions: {
+                    Button("Retry") { Task { await load() } }
+                }
+            }
+        }
+        .task { if genres.isEmpty { await load() } }
+    }
+}
+
+extension GenresView {
+    fileprivate func load() async {
+        failed = false
+        do { genres = try await model.client?.genres() ?? [] } catch { if !Task.isCancelled { failed = true } }
     }
 }
 
@@ -455,10 +507,18 @@ struct PlaylistPicker: View {
 struct LovedView: View {
     @Environment(AppModel.self) private var model
     @State private var starred: Starred?
+    @State private var failed = false
 
     var body: some View {
         ScrollView {
-            if let starred {
+            if failed && starred == nil {
+                ContentUnavailableView {
+                    Label("Couldn\u{2019}t Load Favourites", systemImage: "exclamationmark.circle")
+                } actions: {
+                    Button("Retry") { Task { await load() } }
+                }
+                .padding(.top, 60)
+            } else if let starred {
                 let songs = starred.song ?? []
                 VStack(alignment: .leading, spacing: 26) {
                     if songs.isEmpty && (starred.album ?? []).isEmpty && (starred.artist ?? []).isEmpty {
@@ -484,8 +544,15 @@ struct LovedView: View {
             }
         }
         .navigationTitle("Favourites")
-        .refreshable { starred = try? await model.client?.starred() }
-        .task { starred = try? await model.client?.starred() }
+        .refreshable { await load() }
+        .task { await load() }
+    }
+
+    private func load() async {
+        do {
+            starred = try await model.client?.starred()
+            failed = false
+        } catch { if !Task.isCancelled { failed = true } }
     }
 }
 

@@ -17,6 +17,10 @@ enum WatchKey {
     static let credentials = "creds"
     static let accent = "accent"
     static let songID = "songID"
+    static let artistID = "artistID"
+    static let shuffle = "shuffle"
+    static let repeatMode = "repeat"
+    static let position = "position"
     static let destination = "destination"
     static let devices = "devices"
     static let transfer = "transfer"
@@ -28,6 +32,7 @@ enum WatchKey {
 
 enum WatchCommand: String {
     case togglePlay, pause, next, previous, love, requestState, shuffleFavourites, shuffleAll, jump
+    case toggleShuffle, cycleRepeat, seek
     case snapshot, release, prepare, commit, cancel, committed, finish
 }
 

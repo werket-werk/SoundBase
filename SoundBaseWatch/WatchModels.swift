@@ -419,6 +419,9 @@ final class WatchSession: NSObject, WCSessionDelegate {
     var upNext: [String] = []
     var reachable = false
     var songID: String?
+    var artistID: String?
+    var shuffleOn = false
+    var repeatRaw = "off"
     var reportedDevice: PlaybackDevice = .phone
     var remoteDevices: [PlaybackDevice] = [.phone]
     private(set) var switching = false
@@ -543,14 +546,14 @@ final class WatchSession: NSObject, WCSessionDelegate {
         if target != .watch { send(.requestState) }
     }
 
-    func control(_ command: WatchCommand, index: Int? = nil) {
+    func control(_ command: WatchCommand, index: Int? = nil, position: Double? = nil) {
         guard !switching else { return }
         if device != .watch {
             guard availableDevices.contains(device) else {
                 commandError = "\(device.name) is unavailable."
                 return
             }
-            send(command, index: index)
+            send(command, index: index, position: position)
             return
         }
         guard let player = store?.player else { return }
@@ -559,6 +562,9 @@ final class WatchSession: NSObject, WCSessionDelegate {
         case .previous: player.previous()
         case .next: player.next()
         case .jump: if let index { player.jump(to: player.index + 1 + index) }
+        case .toggleShuffle: player.toggleShuffle()
+        case .cycleRepeat: player.cycleRepeat()
+        case .seek: if let position { player.seek(to: position) }
         case .love:
             guard let client = store?.client, let id = player.current?.id else { return }
             Task {
@@ -591,10 +597,11 @@ final class WatchSession: NSObject, WCSessionDelegate {
         return max(0, min(duration, elapsedAt + date.timeIntervalSince1970 - timestamp))
     }
 
-    func send(_ command: WatchCommand, index: Int? = nil) {
+    func send(_ command: WatchCommand, index: Int? = nil, position: Double? = nil) {
         Task {
             var fields: [String: Any] = [:]
             if let index { fields[WatchKey.index] = index }
+            if let position { fields[WatchKey.position] = position }
             guard let reply = await request(command, device: device, fields: fields),
                   reply[WatchKey.success] as? Bool != false else {
                 if command != .requestState { commandError = "Couldn’t reach \(device.name)." }
@@ -637,6 +644,9 @@ final class WatchSession: NSObject, WCSessionDelegate {
         elapsedAt = ctx[WatchKey.elapsed] as? Double ?? 0
         timestamp = incoming
         songID = ctx[WatchKey.songID] as? String
+        artistID = (ctx[WatchKey.artistID] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        shuffleOn = ctx[WatchKey.shuffle] as? Bool ?? false
+        repeatRaw = ctx[WatchKey.repeatMode] as? String ?? "off"
         reportedDevice = (ctx[WatchKey.destination] as? String).flatMap(PlaybackDevice.init(rawValue:)) ?? .phone
         if let devices = ctx[WatchKey.devices] as? [String] {
             remoteDevices = devices.compactMap(PlaybackDevice.init(rawValue:))

@@ -182,7 +182,7 @@ struct WatchNowPlayingView: View {
                             let duration = local ? Double(player.current?.duration ?? 0) : session.duration
                             let elapsed = local ? player.elapsed : session.elapsed(at: context.date)
                             if duration > 0 {
-                                ScrubBar(elapsed: min(duration, elapsed), duration: duration, enabled: local) { player.seek(to: $0) }
+                                ScrubBar(elapsed: min(duration, elapsed), duration: duration, enabled: controlsEnabled) { session.control(.seek, position: $0) }
                             }
                         }
                     }
@@ -200,23 +200,25 @@ struct WatchNowPlayingView: View {
             .tag(Page.playback)
 
             List {
-                if local, player.current != nil {
+                if hasTrack {
+                    let shuffleOn = local ? player.shuffleOn : session.shuffleOn
+                    let repeatMode = local ? player.repeatMode.rawValue : session.repeatRaw
                     HStack(spacing: 8) {
-                        Button { player.toggleShuffle() } label: {
+                        Button { session.control(.toggleShuffle) } label: {
                             Label("Shuffle", systemImage: "shuffle").labelStyle(.iconOnly).frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
-                        .tint(player.shuffleOn ? .accentColor : .gray)
+                        .tint(shuffleOn ? .accentColor : .gray)
                         .accessibilityLabel("Shuffle")
-                        .accessibilityValue(player.shuffleOn ? "On" : "Off")
-                        Button { player.cycleRepeat() } label: {
-                            Label("Repeat", systemImage: player.repeatMode == .one ? "repeat.1" : "repeat")
+                        .accessibilityValue(shuffleOn ? "On" : "Off")
+                        Button { session.control(.cycleRepeat) } label: {
+                            Label("Repeat", systemImage: repeatMode == "one" ? "repeat.1" : "repeat")
                                 .labelStyle(.iconOnly).frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
-                        .tint(player.repeatMode == .off ? .gray : .accentColor)
+                        .tint(repeatMode == "off" ? .gray : .accentColor)
                         .accessibilityLabel("Repeat")
-                        .accessibilityValue(player.repeatMode == .off ? "Off" : player.repeatMode == .all ? "All" : "One")
+                        .accessibilityValue(repeatMode == "off" ? "Off" : repeatMode == "all" ? "All" : "One")
                     }
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
@@ -256,7 +258,7 @@ struct WatchNowPlayingView: View {
     /// Everything on the Playback page must fit without scrolling, otherwise the Digital Crown
     /// scrolls the page instead of changing the volume. Artwork takes whatever height is left.
     private func openArtist(_ name: String) {
-        if local, let song = player.current, let id = song.artistId, !id.isEmpty {
+        if let id = local ? player.current?.artistId : session.artistID, !id.isEmpty {
             store.path.append(.artist(id: id, name: name))
         } else {
             store.path.append(.artistNamed(name))
