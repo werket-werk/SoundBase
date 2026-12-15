@@ -95,6 +95,12 @@ final class WatchPlayer {
     @ObservationIgnored var artworkProvider: ((Song) async -> UIImage?)?
     private var artwork: (id: String, image: UIImage)?
     @ObservationIgnored private var resumePosition = 0.0
+    @ObservationIgnored private var originalOrder: [Song]?
+    enum RepeatMode: String { case off, all, one }
+    private(set) var shuffleOn = false
+    private(set) var repeatMode = RepeatMode.off
+    /// Upcoming tracks after the current one, for the Up Next page.
+    var upcoming: [Song] { queue.indices.contains(index) ? Array(queue.dropFirst(index + 1).prefix(30)) : [] }
     @ObservationIgnored private let av = AVQueuePlayer()
     @ObservationIgnored private var kvo: NSKeyValueObservation?
     @ObservationIgnored private var itemObservation: NSKeyValueObservation?
@@ -189,6 +195,8 @@ final class WatchPlayer {
 
     func receive(_ transfer: PlaybackTransfer, url: URL) {
         queue = transfer.queue
+        originalOrder = nil
+        shuffleOn = false
         index = transfer.index
         start(url: url, position: transfer.position, playing: transfer.playing)
     }
@@ -215,6 +223,8 @@ final class WatchPlayer {
         queue = []
         index = 0
         resumePosition = 0
+        originalOrder = nil
+        shuffleOn = false
         try? FileManager.default.removeItem(at: Self.stateURL)
         updateNowPlaying()
     }
@@ -224,7 +234,10 @@ final class WatchPlayer {
     }
 
     func next() {
-        guard index + 1 < queue.count else { av.pause(); return }
+        guard index + 1 < queue.count else {
+            if repeatMode != .off, !queue.isEmpty { index = 0; start() } else { av.pause() }
+            return
+        }
         index += 1
         start()
     }
@@ -242,7 +255,56 @@ final class WatchPlayer {
     }
 
     private func advance() {
-        if index + 1 < queue.count { index += 1; start() } else { isPlaying = false }
+        if repeatMode == .one { start() }
+        else if index + 1 < queue.count { index += 1; start() }
+        else if repeatMode == .all, !queue.isEmpty { index = 0; start() }
+        else { isPlaying = false }
+    }
+
+    // MARK: Queue editing, shuffle, repeat, seek
+
+    func playNext(_ song: Song) {
+        guard current != nil else { return }
+        queue.insert(song, at: index + 1)
+        originalOrder?.append(song)
+        persist()
+    }
+
+    func enqueue(_ song: Song) {
+        guard current != nil else { return }
+        queue.append(song)
+        originalOrder?.append(song)
+        persist()
+    }
+
+    func toggleShuffle() {
+        guard let song = current else { return }
+        if shuffleOn {
+            if let original = originalOrder {
+                let extra = queue.filter { q in !original.contains { $0.id == q.id } }
+                queue = original + extra
+                index = queue.firstIndex { $0.id == song.id } ?? 0
+            }
+            originalOrder = nil
+        } else {
+            originalOrder = queue
+            let head = Array(queue[...index])
+            queue = head + Array(queue[(index + 1)...]).shuffled()
+        }
+        shuffleOn.toggle()
+        persist()
+    }
+
+    func cycleRepeat() {
+        repeatMode = switch repeatMode { case .off: .all; case .all: .one; case .one: .off }
+    }
+
+    func seek(to seconds: Double) {
+        let target = max(0, seconds)
+        guard av.currentItem != nil else { resumePosition = target; return }
+        av.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        updateNowPlaying()
+        persist()
     }
 
     private func start(url preparedURL: URL? = nil, position: Double = 0, playing: Bool = true) {
