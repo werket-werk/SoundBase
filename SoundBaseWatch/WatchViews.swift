@@ -43,6 +43,18 @@ struct WatchRootView: View {
                         }
                     } icon: { Image(systemName: session.device.icon) }
                 }
+                if store.client != nil, !store.recents.items.isEmpty {
+                    Section("Recently Played") {
+                        ForEach(store.recents.items.prefix(4)) { item in
+                            NavigationLink { RecentItemView(item: item) } label: {
+                                HStack {
+                                    WatchArtwork(id: item.coverArt).frame(width: 32, height: 32)
+                                    Text(item.name).lineLimit(2)
+                                }
+                            }
+                        }
+                    }
+                }
                 Section("Library") {
                     NavigationLink { DownloadedWatchView() } label: { Label("Downloaded", systemImage: "arrow.down.circle.fill") }
                     if store.client != nil {
@@ -76,6 +88,8 @@ struct WatchRootView: View {
                 case .albums: AlbumsWatchView()
                 case .album(let id, let name):
                     RemoteSongList(title: name, albumID: id) { client in try await client.album(id)?.song ?? [] }
+                case .artist(let id, let name): ArtistWatchView(artist: Artist(id: id, name: name))
+                case .artistNamed(let name): ArtistLookupView(name: name)
                 }
             }
         }
@@ -85,6 +99,8 @@ struct WatchRootView: View {
 enum WatchRoute: Hashable {
     case nowPlaying, downloaded, playlists, albums
     case album(id: String, name: String)
+    case artist(id: String, name: String)
+    case artistNamed(String)
 }
 
 // MARK: - Now Playing
@@ -143,7 +159,11 @@ struct WatchNowPlayingView: View {
                     VStack(spacing: 0) {
                         Text(session.currentTitle).font(.headline).lineLimit(1)
                         if let artist = local ? player.current?.artist : session.artist, !artist.isEmpty {
-                            Text(artist).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            Button { openArtist(artist) } label: {
+                                Text(artist).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Opens the artist")
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -161,7 +181,9 @@ struct WatchNowPlayingView: View {
                         TimelineView(.periodic(from: .now, by: 1)) { context in
                             let duration = local ? Double(player.current?.duration ?? 0) : session.duration
                             let elapsed = local ? player.elapsed : session.elapsed(at: context.date)
-                            if duration > 0 { ProgressView(value: min(duration, elapsed), total: duration) }
+                            if duration > 0 {
+                                ScrubBar(elapsed: min(duration, elapsed), duration: duration, enabled: local) { player.seek(to: $0) }
+                            }
                         }
                     }
                     if session.switching { ProgressView().controlSize(.mini) }
@@ -178,13 +200,50 @@ struct WatchNowPlayingView: View {
             .tag(Page.playback)
 
             List {
-                Section("Up Next") {
-                    if upNext.isEmpty { Text("Nothing queued").foregroundStyle(.secondary) }
-                    ForEach(Array(upNext.enumerated()), id: \.offset) { index, title in
-                        Button { session.control(.jump, index: index) } label: {
-                            Text(title).font(.footnote).lineLimit(2)
+                if local, player.current != nil {
+                    HStack(spacing: 8) {
+                        Button { player.toggleShuffle() } label: {
+                            Label("Shuffle", systemImage: "shuffle").labelStyle(.iconOnly).frame(maxWidth: .infinity)
                         }
-                        .disabled(!controlsEnabled)
+                        .buttonStyle(.bordered)
+                        .tint(player.shuffleOn ? .accentColor : .gray)
+                        .accessibilityLabel("Shuffle")
+                        .accessibilityValue(player.shuffleOn ? "On" : "Off")
+                        Button { player.cycleRepeat() } label: {
+                            Label("Repeat", systemImage: player.repeatMode == .one ? "repeat.1" : "repeat")
+                                .labelStyle(.iconOnly).frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(player.repeatMode == .off ? .gray : .accentColor)
+                        .accessibilityLabel("Repeat")
+                        .accessibilityValue(player.repeatMode == .off ? "Off" : player.repeatMode == .all ? "All" : "One")
+                    }
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+                }
+                Section("Up Next") {
+                    if local {
+                        let upcoming = player.upcoming
+                        if upcoming.isEmpty { Text("Nothing queued").foregroundStyle(.secondary) }
+                        ForEach(Array(upcoming.enumerated()), id: \.offset) { index, song in
+                            Button { session.control(.jump, index: index) } label: {
+                                HStack {
+                                    WatchArtwork(id: song.coverArt).frame(width: 30, height: 30)
+                                    VStack(alignment: .leading) {
+                                        Text(song.title).font(.footnote).lineLimit(1)
+                                        Text(song.artist ?? "").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        if upNext.isEmpty { Text("Nothing queued").foregroundStyle(.secondary) }
+                        ForEach(Array(upNext.enumerated()), id: \.offset) { index, title in
+                            Button { session.control(.jump, index: index) } label: {
+                                Text(title).font(.footnote).lineLimit(2)
+                            }
+                            .disabled(!controlsEnabled)
+                        }
                     }
                 }
             }
@@ -196,8 +255,16 @@ struct WatchNowPlayingView: View {
 
     /// Everything on the Playback page must fit without scrolling, otherwise the Digital Crown
     /// scrolls the page instead of changing the volume. Artwork takes whatever height is left.
+    private func openArtist(_ name: String) {
+        if local, let song = player.current, let id = song.artistId, !id.isEmpty {
+            store.path.append(.artist(id: id, name: name))
+        } else {
+            store.path.append(.artistNamed(name))
+        }
+    }
+
     private func artworkSize(for height: CGFloat) -> CGFloat {
-        max(44, min(74, height - 150))
+        max(44, min(74, height - 168))
     }
 
     private var artwork: some View {
@@ -222,6 +289,45 @@ struct WatchNowPlayingView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
+    }
+}
+
+/// Progress bar. On the Watch's own playback, tap along it to jump there (a tap, not a drag, so
+/// swiping up to Up Next still works from the bottom of the screen).
+private struct ScrubBar: View {
+    let elapsed: Double
+    let duration: Double
+    let enabled: Bool
+    let onSeek: (Double) -> Void
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.22))
+                Capsule().fill(.tint).frame(width: geo.size.width * (duration > 0 ? min(1, elapsed / duration) : 0))
+            }
+            .frame(height: 6)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                SpatialTapGesture().onEnded { value in
+                    onSeek(min(max(value.location.x / max(geo.size.width, 1), 0), 1) * duration)
+                },
+                including: enabled ? .all : .none
+            )
+        }
+        .frame(height: 26)
+        .accessibilityElement()
+        .accessibilityLabel("Track progress")
+        .accessibilityValue("\(Int(elapsed / 60)) minutes \(Int(elapsed) % 60) seconds of \(Int(duration / 60)) minutes \(Int(duration) % 60) seconds")
+        .accessibilityAdjustableAction { direction in
+            guard enabled else { return }
+            switch direction {
+            case .increment: onSeek(min(duration, elapsed + 10))
+            case .decrement: onSeek(max(0, elapsed - 10))
+            @unknown default: break
+            }
+        }
     }
 }
 
@@ -434,7 +540,7 @@ private struct DownloadedSongsView: View {
                 PlayButtons(songs: songs, alwaysStartSelection: playlist != nil)
                 WatchDeviceButton(showing: $showingDevices)
                 ForEach(Array(songs.enumerated()), id: \.offset) { index, song in
-                    WatchSongRow(song: song) { Task { await session.play(songs, startAt: index) } }
+                    WatchSongRow(song: song, menu: false) { Task { await session.play(songs, startAt: index) } }
                         .deleteDisabled(playlist != nil || !downloads.canRemoveTrack(song.id))
                 }
                 .onDelete { offsets in
@@ -830,12 +936,18 @@ struct SearchWatchView: View {
                         ForEach(artists) { artist in
                             NavigationLink { ArtistWatchView(artist: artist) } label: { ArtistWatchRow(artist: artist) }
                         }
+                        if artists.count >= 6 {
+                            NavigationLink("See All Artists") { SearchAllView(query: trimmed, category: .artists) }
+                        }
                     }
                 }
                 if !albums.isEmpty {
                     Section("Albums") {
                         ForEach(albums) { album in
                             NavigationLink { AlbumSongsWatchView(album: album) } label: { AlbumWatchRow(album: album) }
+                        }
+                        if albums.count >= 8 {
+                            NavigationLink("See All Albums") { SearchAllView(query: trimmed, category: .albums) }
                         }
                     }
                 }
@@ -844,6 +956,9 @@ struct SearchWatchView: View {
                         ForEach(Array(songs.enumerated()), id: \.offset) { i, song in
                             WatchSongRow(song: song) { Task { await session.play(songs, startAt: i) } }
                         }
+                        if songs.count >= 15 {
+                            NavigationLink("See All Songs") { SearchAllView(query: trimmed, category: .songs) }
+                        }
                     }
                 }
             } else if failed {
@@ -851,11 +966,20 @@ struct SearchWatchView: View {
             } else if trimmed.isEmpty {
                 Label("Search artists, albums and songs", systemImage: "magnifyingglass")
                     .font(.footnote).foregroundStyle(.secondary)
+                if !store.recents.searches.isEmpty {
+                    Section("Recent") {
+                        ForEach(store.recents.searches, id: \.self) { recent in
+                            Button { query = recent } label: { Label(recent, systemImage: "clock") }
+                        }
+                        Button("Clear Recents", role: .destructive) { store.recents.clearSearches() }
+                    }
+                }
             } else {
                 ProgressView()
             }
         }
         .searchable(text: $query, prompt: "Search")
+        .onSubmit(of: .search) { store.recents.recordSearch(trimmed) }
         .navigationTitle("Search")
         .task(id: trimmed) {
             results = nil
@@ -878,6 +1002,103 @@ struct SearchWatchView: View {
     }
 }
 
+/// Opens an artist when only the name is known (Now Playing from an iPhone, songs without an artist id).
+struct ArtistLookupView: View {
+    let name: String
+    @Environment(WatchStore.self) private var store
+    @State private var artist: Artist?
+    @State private var failed = false
+    @State private var notFound = false
+
+    var body: some View {
+        Group {
+            if let artist { ArtistWatchView(artist: artist) }
+            else {
+                List {
+                    if failed { LoadFailedRow { Task { await find() } } }
+                    else if notFound { Text("Couldn’t find “\(name)”").font(.footnote).foregroundStyle(.secondary) }
+                    else { ProgressView() }
+                }
+                .navigationTitle(name)
+            }
+        }
+        .task { if artist == nil { await find() } }
+    }
+
+    private func find() async {
+        guard let client = store.client else { failed = true; return }
+        failed = false
+        notFound = false
+        do {
+            let found = try await client.search(name, artists: 5, albums: 0, songs: 0).artist ?? []
+            artist = found.first { $0.name.caseInsensitiveCompare(name) == .orderedSame } ?? found.first
+            notFound = artist == nil
+        } catch { if !Task.isCancelled { failed = true } }
+    }
+}
+
+/// A recently played album or playlist, opened from Home.
+private struct RecentItemView: View {
+    let item: WatchRecents.Item
+
+    var body: some View {
+        switch item.kind {
+        case .album:
+            RemoteSongList(title: item.name, albumID: item.id) { client in try await client.album(item.id)?.song ?? [] }
+        case .playlist:
+            RemoteSongList(title: item.name, playlistID: item.id) { client in try await client.playlist(item.id)?.entry ?? [] }
+        }
+    }
+}
+
+/// The full result list for one Search category.
+private struct SearchAllView: View {
+    enum Category { case artists, albums, songs }
+    let query: String
+    let category: Category
+    @Environment(WatchStore.self) private var store
+    @Environment(WatchSession.self) private var session
+    @State private var results: SearchResult?
+    @State private var failed = false
+
+    var body: some View {
+        List {
+            if failed { LoadFailedRow { Task { await load() } } }
+            else if let results {
+                switch category {
+                case .artists:
+                    ForEach(results.artist ?? []) { artist in
+                        NavigationLink { ArtistWatchView(artist: artist) } label: { ArtistWatchRow(artist: artist) }
+                    }
+                case .albums:
+                    ForEach(results.album ?? []) { album in
+                        NavigationLink { AlbumSongsWatchView(album: album) } label: { AlbumWatchRow(album: album) }
+                    }
+                case .songs:
+                    let songs = results.song ?? []
+                    ForEach(Array(songs.enumerated()), id: \.offset) { i, song in
+                        WatchSongRow(song: song) { Task { await session.play(songs, startAt: i) } }
+                    }
+                }
+            } else { ProgressView() }
+        }
+        .navigationTitle(query)
+        .task { if results == nil { await load() } }
+    }
+
+    private func load() async {
+        guard let client = store.client else { failed = true; return }
+        failed = false
+        do {
+            switch category {
+            case .artists: results = try await client.search(query, artists: 100, albums: 0, songs: 0)
+            case .albums: results = try await client.search(query, artists: 0, albums: 100, songs: 0)
+            case .songs: results = try await client.search(query, artists: 0, albums: 0, songs: 100)
+            }
+        } catch { if !Task.isCancelled { failed = true } }
+    }
+}
+
 /// Songs loaded from the server, with Play, Shuffle and Download for offline use.
 struct RemoteSongList: View {
     let title: String
@@ -890,6 +1111,14 @@ struct RemoteSongList: View {
     @State private var failed = false
     @State private var showingDevices = false
 
+    private func recordRecent(_ songs: [Song]) {
+        if let albumID {
+            store.recents.record(.init(kind: .album, id: albumID, name: title, coverArt: songs.first?.coverArt))
+        } else if let playlistID {
+            store.recents.record(.init(kind: .playlist, id: playlistID, name: title, coverArt: songs.first?.coverArt))
+        }
+    }
+
     var body: some View {
         List {
             if failed {
@@ -897,11 +1126,14 @@ struct RemoteSongList: View {
             } else if let songs {
                 if songs.isEmpty { Text("No songs").foregroundStyle(.secondary) }
                 else {
-                    PlayButtons(songs: songs)
+                    PlayButtons(songs: songs, onStart: { recordRecent(songs) })
                     WatchDeviceButton(showing: $showingDevices)
                     downloadButton(songs)
                     ForEach(Array(songs.enumerated()), id: \.offset) { i, song in
-                        WatchSongRow(song: song) { Task { await session.play(songs, startAt: i) } }
+                        WatchSongRow(song: song) {
+                            recordRecent(songs)
+                            Task { await session.play(songs, startAt: i) }
+                        }
                     }
                 }
             } else {
@@ -959,6 +1191,7 @@ struct RemoteSongList: View {
 struct PlayButtons: View {
     let songs: [Song]
     var alwaysStartSelection = false
+    var onStart: (() -> Void)? = nil
     @Environment(WatchSession.self) private var session
 
     var body: some View {
@@ -967,14 +1200,14 @@ struct PlayButtons: View {
         HStack(spacing: 8) {
             Button {
                 if active { session.control(.togglePlay) }
-                else { Task { await session.play(songs) } }
+                else { onStart?(); Task { await session.play(songs) } }
             } label: {
                 Label(pause ? "Pause" : "Play", systemImage: pause ? "pause.fill" : "play.fill")
                     .labelStyle(.iconOnly).frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .accessibilityLabel(pause ? "Pause" : "Play")
-            Button { Task { await session.play(songs, shuffled: true) } } label: {
+            Button { onStart?(); Task { await session.play(songs, shuffled: true) } } label: {
                 Label("Shuffle", systemImage: "shuffle").labelStyle(.iconOnly).frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
@@ -988,9 +1221,17 @@ struct PlayButtons: View {
 
 struct WatchSongRow: View {
     let song: Song
+    /// Songs in Downloaded keep swipe-to-delete, so they opt out of the More menu.
+    var menu = true
     let action: () -> Void
     @Environment(WatchStore.self) private var store
     @Environment(WatchSession.self) private var session
+    @Environment(WatchPlayer.self) private var player
+    @State private var starred: Bool?
+    @State private var showingMenu = false
+
+    private var isStarred: Bool { starred ?? (song.starred != nil) }
+    private var canQueue: Bool { session.device == .watch && player.current != nil }
 
     var body: some View {
         Button(action: action) {
@@ -1007,6 +1248,48 @@ struct WatchSongRow: View {
                     ProgressView().frame(width: 14, height: 14)
                 }
             }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if menu {
+                Button { showingMenu = true } label: { Label("More", systemImage: "ellipsis") }
+                    .tint(.gray)
+            }
+        }
+        .confirmationDialog(song.title, isPresented: $showingMenu, titleVisibility: .visible) {
+            if canQueue {
+                Button { player.playNext(song) } label: { Label("Play Next", systemImage: "text.insert") }
+                Button { player.enqueue(song) } label: { Label("Add to Queue", systemImage: "text.append") }
+            }
+            if store.client != nil {
+                Button { toggleStar() } label: {
+                    Label(isStarred ? "Remove Favourite" : "Favourite", systemImage: isStarred ? "star.slash" : "star")
+                }
+            }
+            if !store.downloads.isDownloaded(song.id), !store.downloads.inProgress.contains(song.id),
+               store.downloads.canRequestDownloads() {
+                Button { store.downloads.download([song]) } label: { Label("Download", systemImage: "arrow.down.circle") }
+            }
+            if let artist = song.artist, !artist.isEmpty {
+                Button {
+                    if let id = song.artistId, !id.isEmpty { store.path.append(.artist(id: id, name: artist)) }
+                    else { store.path.append(.artistNamed(artist)) }
+                } label: { Label("Go to Artist", systemImage: "music.mic") }
+            }
+            if let albumID = song.albumId, !albumID.isEmpty {
+                Button { store.path.append(.album(id: albumID, name: song.album ?? "Album")) } label: {
+                    Label("Go to Album", systemImage: "square.stack")
+                }
+            }
+        }
+    }
+
+    private func toggleStar() {
+        guard let client = store.client else { return }
+        let target = !isStarred
+        starred = target
+        Task {
+            do { try await client.setStar(song.id, kind: .song, on: target) }
+            catch { starred = !target }
         }
     }
 }

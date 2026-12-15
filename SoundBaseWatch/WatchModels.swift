@@ -12,6 +12,7 @@ final class WatchStore {
     private(set) var client: SubsonicClient?
     let downloads = DownloadManager()
     let player = WatchPlayer()
+    let recents = WatchRecents()
     var path: [WatchRoute] = []
 
     @ObservationIgnored private let credsKey = "watchCreds"
@@ -67,6 +68,49 @@ final class WatchStore {
         return UIImage(data: data)
     }
 
+}
+
+// MARK: - Recently played albums/playlists and recent searches
+
+@Observable @MainActor
+final class WatchRecents {
+    struct Item: Codable, Identifiable, Hashable {
+        enum Kind: String, Codable { case album, playlist }
+        var kind: Kind
+        var id: String
+        var name: String
+        var coverArt: String?
+    }
+
+    private(set) var items: [Item]
+    private(set) var searches: [String]
+
+    init() {
+        let defaults = UserDefaults.standard
+        items = defaults.data(forKey: "watchRecentItems").flatMap { try? JSONDecoder().decode([Item].self, from: $0) } ?? []
+        searches = defaults.stringArray(forKey: "watchRecentSearches") ?? []
+    }
+
+    func record(_ item: Item) {
+        items.removeAll { $0.kind == item.kind && $0.id == item.id }
+        items.insert(item, at: 0)
+        items = Array(items.prefix(8))
+        if let data = try? JSONEncoder().encode(items) { UserDefaults.standard.set(data, forKey: "watchRecentItems") }
+    }
+
+    func recordSearch(_ query: String) {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        searches.removeAll { $0.caseInsensitiveCompare(q) == .orderedSame }
+        searches.insert(q, at: 0)
+        searches = Array(searches.prefix(6))
+        UserDefaults.standard.set(searches, forKey: "watchRecentSearches")
+    }
+
+    func clearSearches() {
+        searches = []
+        UserDefaults.standard.removeObject(forKey: "watchRecentSearches")
+    }
 }
 
 // MARK: - On-watch player (Bluetooth headphones / speaker)
